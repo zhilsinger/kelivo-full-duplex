@@ -1,0 +1,122 @@
+[
+  {
+    "file": "avatars/Kelivo DeepSeek whale matched size.gif",
+    "size_bytes": 1181543,
+    "sha256": "2f6d41d02b222dafb9813d827f808e1358a7e2b118fc007701db42a6ea3457cf",
+    "dimensions": [
+      320,
+      320
+    ],
+    "frames": 64
+  },
+  {
+    "file": "avatars/Kelivo Earth distinct city lights.gif",
+    "size_bytes": 16837901,
+    "sha256": "c21b3655a3e87a657a55ecfb55e52c2bb0928c825ff281a7a8410e38bc70100f",
+    "dimensions": [
+      256,
+      256
+    ],
+    "frames": 640
+  },
+  {
+    "file": "avatars/Kelivo Sun diffuse glow lower breaking flares.gif",
+    "size_bytes": 4439960,
+    "sha256": "ee33ea30800147a483d294030f6569b1a6cf1af47c7eec0246a00ecb7a7baef8",
+    "dimensions": [
+      360,
+      360
+    ],
+    "frames": 64
+  },
+  {
+    "file": "avatars/Kelivo coral blossom matched size.gif",
+    "size_bytes": 2452609,
+    "sha256": "8b198ef08dbd3a644520037c640ffd9444a835ac49effeb545ee91675e0396af",
+    "dimensions": [
+      320,
+      320
+    ],
+    "frames": 72
+  },
+  {
+    "file": "avatars/Kelivo default iris matched size.gif",
+    "size_bytes": 4652494,
+    "sha256": "da9f38298e57d8c1c619e7e21e3da842b39638452c9c81a15b55fc3855cb5394",
+    "dimensions": [
+      320,
+      320
+    ],
+    "frames": 96
+  },
+  {
+    "file": "avatars/Kelivo lava lamp adaptive slim frame.gif",
+    "size_bytes": 3612375,
+    "sha256": "ae945bf1bed39a060ac356a6ea5e0798788b83dfcbc523350a31b9829f99086c",
+    "dimensions": [
+      240,
+      360
+    ],
+    "frames": 180
+  },
+  {
+    "file": "avatars/Kelivo lavender lotus matched size.gif",
+    "size_bytes": 1677397,
+    "sha256": "2175ea113db12f2d22121e3b804514fd27cff9603f972d88f69522d4d551ddd2",
+    "dimensions": [
+      320,
+      320
+    ],
+    "frames": 60
+  },
+  {
+    "file": "avatars/Kelivo plasma globe rim glow and core pulse.gif",
+    "size_bytes": 4416621,
+    "sha256": "ab727fab927e95f1ed6274e1a5304dd27a9aeb361f93ffff00096a8c682f92a9",
+    "dimensions": [
+      330,
+      330
+    ],
+    "frames": 80
+  },
+  {
+    "file": "avatars/Kelivo tilted galaxy slow pulse.gif",
+    "size_bytes": 4705497,
+    "sha256": "79b7d511dce8a2d03dfb88481be706f74a453a689e047ed890af7a5130852129",
+    "dimensions": [
+      320,
+      320
+    ],
+    "frames": 128
+  },
+  {
+    "file": "mockups/Kelivo full-screen transcript and progress.png",
+    "size_bytes": 1206997,
+    "sha256": "5931eea86a27133a476f342d0c326aea821c822d67fd03733e370385d1cb418a",
+    "dimensions": [
+      887,
+      1774
+    ],
+    "frames": 1
+  },
+  {
+    "file": "mockups/Kelivo minimized call bar.png",
+    "size_bytes": 1034317,
+    "sha256": "eadab4a3a11b15fbfded928133f9671050405769c52a6f03bc22647a93f715be",
+    "dimensions": [
+      841,
+      1870
+    ],
+    "frames": 1
+  },
+  {
+    "file": "references/Kelivo combined breathing and orbit.gif",
+    "size_bytes": 5717640,
+    "sha256": "0cf5ede7b19b95b17a527bf48366070ace9411b16e95ca6aa2a457e1478e7009",
+    "dimensions": [
+      840,
+      320
+    ],
+    "frames": 96
+  }
+]
