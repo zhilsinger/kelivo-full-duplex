@@ -22,6 +22,9 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Full-duplex voice call: microphone|mediaPlayback foreground service -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
      <!-- Assistant local tools: calendar query/create -->
      <uses-permission android:name="android.permission.READ_CALENDAR" />
      <uses-permission android:name="android.permission.WRITE_CALENDAR" />
@@ -41,7 +44,7 @@
          startup gate rejects. Kelivo ships its own backup (WebDAV/S3/local
          export), so system backup is disabled. -->
     <application
-        android:label="Kelivo Full Duplex"
+        android:label="Kelivo"
         android:name=".KelivoApplication"
         android:appCategory="productivity"
         android:allowBackup="false"
@@ -169,6 +172,13 @@
             android:stopWithTask="false"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- Ongoing full-duplex voice call: CallStyle notification + mic/playback types -->
+        <service
+            android:name=".voice.VoiceForegroundService"
+            android:label="Kelivo Full Duplex call"
+            android:stopWithTask="false"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

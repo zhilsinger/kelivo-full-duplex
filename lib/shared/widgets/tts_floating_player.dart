@@ -19,7 +19,50 @@ const Duration _ttsFloatingSurfaceAnimationDuration = Duration(
 );
 
 class TtsFloatingPlayer extends StatefulWidget {
-  const TtsFloatingPlayer({super.key});
+  const TtsFloatingPlayer({super.key})
+    : embedded = false,
+      initiallyExpanded = false,
+      collapsible = true,
+      autoHide = true,
+      showReplay = false,
+      onStop = null;
+
+  /// Embedded rendering of the *same* player surface (no overlay/Stack/drag)
+  /// for in-call surfaces such as the minimized sticky bar and the phone-level
+  /// call overlay. Reuses every control and [TtsProvider] handler of the
+  /// floating player instead of forking a second player.
+  ///
+  /// [collapsible] shows the expand/collapse chevron; [autoHide] hides the
+  /// surface until the provider has visible playback state; [showReplay] adds
+  /// an explicit replay control wired to [TtsProvider.replay].
+  ///
+  /// [onStop] is an optional hook invoked after [TtsProvider.stop] so an
+  /// embedded call overlay can also clear call-owned playback (Phonon PCM
+  /// streamed into the native AEC bridge). The TtsProvider handlers remain
+  /// authoritative for provider playback; this hook never replaces them.
+  const TtsFloatingPlayer.embedded({
+    super.key,
+    this.initiallyExpanded = true,
+    this.collapsible = false,
+    this.autoHide = false,
+    this.showReplay = true,
+    this.onStop,
+  }) : embedded = true;
+
+  final bool embedded;
+  final bool initiallyExpanded;
+  final bool collapsible;
+  final bool autoHide;
+  final bool showReplay;
+
+  /// Extra stop hook for embedded call overlays; runs after
+  /// [TtsProvider.stop] and errors are isolated from the provider path.
+  final Future<void> Function()? onStop;
+
+  /// When true the global floating player hides (used while a full-duplex
+  /// call screen mounts the embedded player in its own call overlays so two
+  /// player surfaces never stack).
+  static final ValueNotifier<bool> suppressed = ValueNotifier<bool>(false);
 
   @override
   State<TtsFloatingPlayer> createState() => _TtsFloatingPlayerState();
@@ -35,114 +78,172 @@ class _TtsFloatingPlayerState extends State<TtsFloatingPlayer> {
   static const double _collapsedContentWidth = 112;
   static const double _expandedControlsWidth = 112;
   static const double _saveButtonDelta = 34;
+  static const double _replayButtonDelta = 34;
 
   Offset? _position;
-  bool _expanded = false;
+  late bool _expanded;
   bool _wasVisible = false;
   bool _wasInterrupted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initiallyExpanded;
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     if (l10n == null) return const SizedBox.shrink();
 
+    if (widget.embedded) return _buildEmbedded(context, l10n);
+
+    return ValueListenableBuilder<bool>(
+      valueListenable: TtsFloatingPlayer.suppressed,
+      builder: (context, suppressed, _) {
+        if (suppressed) return const SizedBox.shrink();
+        return Consumer<TtsProvider>(
+          builder: (context, tts, _) {
+            final state = tts.playbackState;
+            final visible = state.isPlayerVisible;
+            if (state.canRetry && !_wasInterrupted) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!context.mounted || !tts.playbackState.canRetry) return;
+                showAppSnackBar(
+                  context,
+                  message: l10n.ttsFloatingInterrupted,
+                  type: NotificationType.warning,
+                );
+              });
+            }
+            _wasInterrupted = state.canRetry;
+            if (visible && !_wasVisible) {
+              _expanded = false;
+            }
+            _wasVisible = visible;
+            return IgnorePointer(
+              ignoring: !visible,
+              child: AnimatedOpacity(
+                opacity: visible ? 1 : 0,
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                child: visible
+                    ? LayoutBuilder(
+                        builder: (context, constraints) {
+                          final safeTop = MediaQuery.paddingOf(context).top;
+                          final availableWidth = math.max(
+                            0.0,
+                            constraints.maxWidth - _horizontalMargin * 2,
+                          );
+                          final expandedWidth =
+                              _expandedWidth +
+                              (tts.canSaveNetworkAudio
+                                  ? _saveButtonDelta
+                                  : 0.0);
+                          final targetWidth = math
+                              .min(
+                                _expanded ? expandedWidth : _collapsedWidth,
+                                availableWidth,
+                              )
+                              .toDouble();
+
+                          return TweenAnimationBuilder<double>(
+                            tween: Tween<double>(end: targetWidth),
+                            duration: _ttsFloatingSurfaceAnimationDuration,
+                            curve: Curves.easeOutCubic,
+                            builder: (context, animatedWidth, _) {
+                              final width = animatedWidth
+                                  .clamp(0.0, availableWidth)
+                                  .toDouble();
+                              final height = constraints.maxHeight;
+                              final fallback = Offset(
+                                _horizontalMargin,
+                                safeTop + _initialTopOffset,
+                              );
+                              final pos = _clampPosition(
+                                _position ?? fallback,
+                                constraints.maxWidth,
+                                height,
+                                width,
+                                safeTop,
+                              );
+
+                              return Stack(
+                                children: [
+                                  Positioned(
+                                    left: pos.dx,
+                                    top: pos.dy,
+                                    width: width,
+                                    child: _FloatingPlayerSurface(
+                                      l10n: l10n,
+                                      state: state,
+                                      tts: tts,
+                                      expanded: _expanded,
+                                      collapsible: true,
+                                      showReplay: false,
+                                      onToggleExpanded: _toggleExpanded,
+                                      onDrag: (delta) {
+                                        setState(() {
+                                          _position = _clampPosition(
+                                            pos + delta,
+                                            constraints.maxWidth,
+                                            height,
+                                            width,
+                                            safeTop,
+                                          );
+                                        });
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          );
+                        },
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildEmbedded(BuildContext context, AppLocalizations l10n) {
     return Consumer<TtsProvider>(
       builder: (context, tts, _) {
         final state = tts.playbackState;
-        final visible = state.isPlayerVisible;
-        if (state.canRetry && !_wasInterrupted) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!context.mounted || !tts.playbackState.canRetry) return;
-            showAppSnackBar(
-              context,
-              message: l10n.ttsFloatingInterrupted,
-              type: NotificationType.warning,
+        if (widget.autoHide && !state.isPlayerVisible) {
+          return const SizedBox.shrink();
+        }
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            // Compact intrinsic width of the embedded surface: play + stop +
+            // rewind/replay/speed/forward (no save/collapse) plus gaps/padding.
+            final baseWidth = 230.0 + (widget.showReplay ? 0.0 : -34.0);
+            final collapsible =
+                widget.collapsible && constraints.maxWidth >= baseWidth + 34;
+            final allowSave =
+                tts.canSaveNetworkAudio &&
+                constraints.maxWidth >= baseWidth + (collapsible ? 34 : 0) + 34;
+            return Center(
+              child: _FloatingPlayerSurface(
+                l10n: l10n,
+                state: state,
+                tts: tts,
+                expanded: true,
+                collapsible: collapsible,
+                showReplay: widget.showReplay,
+                draggable: false,
+                embeddedLayout: true,
+                allowSave: allowSave,
+                onToggleExpanded: _toggleExpanded,
+                onDrag: (_) {},
+                onStop: widget.onStop,
+              ),
             );
-          });
-        }
-        _wasInterrupted = state.canRetry;
-        if (visible && !_wasVisible) {
-          _expanded = false;
-        }
-        _wasVisible = visible;
-        return IgnorePointer(
-          ignoring: !visible,
-          child: AnimatedOpacity(
-            opacity: visible ? 1 : 0,
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            child: visible
-                ? LayoutBuilder(
-                    builder: (context, constraints) {
-                      final safeTop = MediaQuery.paddingOf(context).top;
-                      final availableWidth = math.max(
-                        0.0,
-                        constraints.maxWidth - _horizontalMargin * 2,
-                      );
-                      final expandedWidth =
-                          _expandedWidth +
-                          (tts.canSaveNetworkAudio ? _saveButtonDelta : 0.0);
-                      final targetWidth = math
-                          .min(
-                            _expanded ? expandedWidth : _collapsedWidth,
-                            availableWidth,
-                          )
-                          .toDouble();
-
-                      return TweenAnimationBuilder<double>(
-                        tween: Tween<double>(end: targetWidth),
-                        duration: _ttsFloatingSurfaceAnimationDuration,
-                        curve: Curves.easeOutCubic,
-                        builder: (context, animatedWidth, _) {
-                          final width = animatedWidth
-                              .clamp(0.0, availableWidth)
-                              .toDouble();
-                          final height = constraints.maxHeight;
-                          final fallback = Offset(
-                            _horizontalMargin,
-                            safeTop + _initialTopOffset,
-                          );
-                          final pos = _clampPosition(
-                            _position ?? fallback,
-                            constraints.maxWidth,
-                            height,
-                            width,
-                            safeTop,
-                          );
-
-                          return Stack(
-                            children: [
-                              Positioned(
-                                left: pos.dx,
-                                top: pos.dy,
-                                width: width,
-                                child: _FloatingPlayerSurface(
-                                  l10n: l10n,
-                                  state: state,
-                                  tts: tts,
-                                  expanded: _expanded,
-                                  onToggleExpanded: _toggleExpanded,
-                                  onDrag: (delta) {
-                                    setState(() {
-                                      _position = _clampPosition(
-                                        pos + delta,
-                                        constraints.maxWidth,
-                                        height,
-                                        width,
-                                        safeTop,
-                                      );
-                                    });
-                                  },
-                                ),
-                              ),
-                            ],
-                          );
-                        },
-                      );
-                    },
-                  )
-                : const SizedBox.shrink(),
-          ),
+          },
         );
       },
     );
@@ -182,46 +283,187 @@ class _FloatingPlayerSurface extends StatelessWidget {
     required this.expanded,
     required this.onToggleExpanded,
     required this.onDrag,
+    this.collapsible = true,
+    this.showReplay = false,
+    this.draggable = true,
+    this.embeddedLayout = false,
+    this.allowSave,
+    this.onStop,
   });
 
   final AppLocalizations l10n;
   final TtsPlaybackState state;
   final TtsProvider tts;
   final bool expanded;
+  final bool collapsible;
+  final bool showReplay;
+  final bool draggable;
+  final bool embeddedLayout;
+  final bool? allowSave;
   final VoidCallback onToggleExpanded;
   final ValueChanged<Offset> onDrag;
+  final Future<void> Function()? onStop;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final (playIcon, playTooltip) = switch (state.status) {
+      TtsPlaybackStatus.error => (lucide.LucideIcons.rotateCw, l10n.retry),
+      TtsPlaybackStatus.ended => (
+        lucide.LucideIcons.play,
+        l10n.ttsFloatingReplayTooltip,
+      ),
+      TtsPlaybackStatus.paused => (
+        lucide.LucideIcons.play,
+        l10n.ttsFloatingResumeTooltip,
+      ),
+      TtsPlaybackStatus.idle => (
+        lucide.LucideIcons.play,
+        l10n.ttsFloatingReplayTooltip,
+      ),
+      _ => (lucide.LucideIcons.pause, l10n.ttsFloatingPauseTooltip),
+    };
+    final progress = state.progress;
+    final chunkProgress = state.totalChunks > 0
+        ? (state.currentChunkIndex / state.totalChunks)
+              .clamp(0.0, 1.0)
+              .toDouble()
+        : 0.0;
+    final showSave = allowSave ?? tts.canSaveNetworkAudio;
+    final saveDelta = showSave ? _TtsFloatingPlayerState._saveButtonDelta : 0.0;
+    final replayDelta = showReplay
+        ? _TtsFloatingPlayerState._replayButtonDelta
+        : 0.0;
+
+    Widget playButton() => _CircularPlayButton(
+      key: const ValueKey('ttsControlPlayPause'),
+      tooltip: playTooltip,
+      icon: playIcon,
+      progress: progress,
+      chunkProgress: chunkProgress,
+      onTap: tts.togglePause,
+    );
+    Widget stopButton() => _ToolIcon(
+      key: const ValueKey('ttsControlStop'),
+      tooltip: l10n.ttsFloatingCloseTooltip,
+      icon: lucide.LucideIcons.x,
+      onTap: () async {
+        await tts.stop();
+        try {
+          await onStop?.call();
+        } catch (_) {
+          // Provider playback already stopped; a call-bridge cleanup failure
+          // must not surface as an unhandled error from the player control.
+        }
+      },
+    );
+    List<Widget> expandedControls() => <Widget>[
+      _ToolIcon(
+        key: const ValueKey('ttsControlRewind'),
+        tooltip: l10n.ttsFloatingRewind15Tooltip,
+        icon: lucide.LucideIcons.rewind,
+        onTap: tts.seekBackward,
+      ),
+      if (showReplay) ...[
+        const SizedBox(width: 2),
+        _ToolIcon(
+          key: const ValueKey('ttsControlReplay'),
+          tooltip: l10n.ttsFloatingReplayTooltip,
+          icon: lucide.LucideIcons.rotateCcw,
+          onTap: tts.replay,
+        ),
+      ],
+      const SizedBox(width: 2),
+      _SpeedButton(
+        key: const ValueKey('ttsControlSpeed'),
+        tooltip: l10n.ttsFloatingSpeedTooltip,
+        speed: state.speed,
+        onTap: tts.cyclePlaybackSpeed,
+      ),
+      const SizedBox(width: 2),
+      _ToolIcon(
+        key: const ValueKey('ttsControlForward'),
+        tooltip: l10n.ttsFloatingForward15Tooltip,
+        icon: lucide.LucideIcons.fastForward,
+        onTap: tts.seekForward,
+      ),
+      if (showSave) ...[
+        const SizedBox(width: 2),
+        _SaveButton(tts: tts, l10n: l10n),
+      ],
+    ];
+    Widget collapseButton() => _ToolIcon(
+      key: const ValueKey('ttsControlExpand'),
+      tooltip: expanded
+          ? l10n.ttsFloatingCollapseTooltip
+          : l10n.ttsFloatingExpandTooltip,
+      icon: expanded
+          ? lucide.LucideIcons.chevronLeft
+          : lucide.LucideIcons.chevronRight,
+      onTap: onToggleExpanded,
+    );
+
+    Widget decorate(Row row) => DecoratedBox(
+      decoration: BoxDecoration(
+        color: cs.surface.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: [
+          BoxShadow(
+            color: cs.shadow.withValues(alpha: 0.14),
+            blurRadius: 16,
+            offset: const Offset(0, 7),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(999),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: _TtsFloatingPlayerState._surfaceHorizontalPadding,
+            vertical: 4,
+          ),
+          child: row,
+        ),
+      ),
+    );
+
+    if (embeddedLayout) {
+      // Inline call surface: render every control at full size (no animated
+      // clip) so the compact overlay fits narrow phone widths. The caller
+      // hides optional save/collapse controls when they do not fit.
+      final box = decorate(
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            playButton(),
+            const SizedBox(width: 2),
+            stopButton(),
+            const SizedBox(width: 2),
+            ...expandedControls(),
+            if (collapsible) ...[const SizedBox(width: 2), collapseButton()],
+          ],
+        ),
+      );
+      return Semantics(
+        key: const ValueKey('ttsFloatingPlayerSurface'),
+        container: true,
+        label: l10n.ttsFloatingPlayerLabel,
+        value:
+            '${_formatDuration(state.position)} / '
+            '${_formatDuration(state.duration)}',
+        child: box,
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
-        final theme = Theme.of(context);
-        final cs = theme.colorScheme;
-        final (playIcon, playTooltip) = switch (state.status) {
-          TtsPlaybackStatus.error => (lucide.LucideIcons.rotateCw, l10n.retry),
-          TtsPlaybackStatus.ended => (
-            lucide.LucideIcons.play,
-            l10n.ttsFloatingReplayTooltip,
-          ),
-          TtsPlaybackStatus.paused => (
-            lucide.LucideIcons.play,
-            l10n.ttsFloatingResumeTooltip,
-          ),
-          _ => (lucide.LucideIcons.pause, l10n.ttsFloatingPauseTooltip),
-        };
-        final progress = state.progress;
-        final chunkProgress = state.totalChunks > 0
-            ? (state.currentChunkIndex / state.totalChunks)
-                  .clamp(0.0, 1.0)
-                  .toDouble()
-            : 0.0;
-        final saveDelta = tts.canSaveNetworkAudio
-            ? _TtsFloatingPlayerState._saveButtonDelta
-            : 0.0;
         final expandedWidth =
-            _TtsFloatingPlayerState._expandedWidth + saveDelta;
+            _TtsFloatingPlayerState._expandedWidth + saveDelta + replayDelta;
         final expandedControlsWidth =
-            _TtsFloatingPlayerState._expandedControlsWidth + saveDelta;
+            _TtsFloatingPlayerState._expandedControlsWidth +
+            saveDelta +
+            replayDelta;
         final expansion =
             ((constraints.maxWidth - _TtsFloatingPlayerState._collapsedWidth) /
                     (expandedWidth - _TtsFloatingPlayerState._collapsedWidth))
@@ -238,7 +480,38 @@ class _FloatingPlayerSurface extends StatelessWidget {
               ),
             )
             .toDouble();
-
+        final box = decorate(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              playButton(),
+              const SizedBox(width: 2),
+              stopButton(),
+              const SizedBox(width: 2),
+              _AnimatedControlSlot(
+                width: controlsWidth,
+                contentWidth: expandedControlsWidth,
+                opacity: expansion,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: expandedControls(),
+                ),
+              ),
+              if (collapsible) ...[const SizedBox(width: 2), collapseButton()],
+            ],
+          ),
+        );
+        if (!draggable) {
+          return Semantics(
+            key: const ValueKey('ttsFloatingPlayerSurface'),
+            container: true,
+            label: l10n.ttsFloatingPlayerLabel,
+            value:
+                '${_formatDuration(state.position)} / '
+                '${_formatDuration(state.duration)}',
+            child: box,
+          );
+        }
         return Semantics(
           key: const ValueKey('ttsFloatingPlayerSurface'),
           container: true,
@@ -251,89 +524,7 @@ class _FloatingPlayerSurface extends StatelessWidget {
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onPanUpdate: (details) => onDrag(details.delta),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: cs.surface.withValues(alpha: 0.96),
-                  borderRadius: BorderRadius.circular(999),
-                  boxShadow: [
-                    BoxShadow(
-                      color: cs.shadow.withValues(alpha: 0.14),
-                      blurRadius: 16,
-                      offset: const Offset(0, 7),
-                    ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(999),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal:
-                          _TtsFloatingPlayerState._surfaceHorizontalPadding,
-                      vertical: 4,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _CircularPlayButton(
-                          tooltip: playTooltip,
-                          icon: playIcon,
-                          progress: progress,
-                          chunkProgress: chunkProgress,
-                          onTap: tts.togglePause,
-                        ),
-                        const SizedBox(width: 2),
-                        _ToolIcon(
-                          tooltip: l10n.ttsFloatingCloseTooltip,
-                          icon: lucide.LucideIcons.x,
-                          onTap: tts.stop,
-                        ),
-                        const SizedBox(width: 2),
-                        _AnimatedControlSlot(
-                          width: controlsWidth,
-                          contentWidth: expandedControlsWidth,
-                          opacity: expansion,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _ToolIcon(
-                                tooltip: l10n.ttsFloatingRewind15Tooltip,
-                                icon: lucide.LucideIcons.rewind,
-                                onTap: tts.seekBackward,
-                              ),
-                              const SizedBox(width: 2),
-                              _SpeedButton(
-                                tooltip: l10n.ttsFloatingSpeedTooltip,
-                                speed: state.speed,
-                                onTap: tts.cyclePlaybackSpeed,
-                              ),
-                              const SizedBox(width: 2),
-                              _ToolIcon(
-                                tooltip: l10n.ttsFloatingForward15Tooltip,
-                                icon: lucide.LucideIcons.fastForward,
-                                onTap: tts.seekForward,
-                              ),
-                              if (tts.canSaveNetworkAudio) ...[
-                                const SizedBox(width: 2),
-                                _SaveButton(tts: tts, l10n: l10n),
-                              ],
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                        _ToolIcon(
-                          tooltip: expanded
-                              ? l10n.ttsFloatingCollapseTooltip
-                              : l10n.ttsFloatingExpandTooltip,
-                          icon: expanded
-                              ? lucide.LucideIcons.chevronLeft
-                              : lucide.LucideIcons.chevronRight,
-                          onTap: onToggleExpanded,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              child: box,
             ),
           ),
         );
@@ -455,7 +646,9 @@ class _AnimatedControlSlot extends StatelessWidget {
     }
 
     return IgnorePointer(
-      ignoring: opacity < 0.98,
+      // Fully expanded controls stay tappable even when a narrow call overlay
+      // squeezes the surface slightly below its ideal expanded width.
+      ignoring: opacity < 0.5,
       child: SizedBox(
         width: width,
         height: 32,
@@ -479,6 +672,7 @@ class _AnimatedControlSlot extends StatelessWidget {
 
 class _SpeedButton extends StatelessWidget {
   const _SpeedButton({
+    super.key,
     required this.tooltip,
     required this.speed,
     required this.onTap,
@@ -524,6 +718,7 @@ class _SpeedButton extends StatelessWidget {
 
 class _ToolIcon extends StatelessWidget {
   const _ToolIcon({
+    super.key,
     required this.tooltip,
     required this.icon,
     required this.onTap,
@@ -561,6 +756,7 @@ class _ToolIcon extends StatelessWidget {
 
 class _CircularPlayButton extends StatelessWidget {
   const _CircularPlayButton({
+    super.key,
     required this.tooltip,
     required this.icon,
     required this.progress,

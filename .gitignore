@@ -47,6 +47,8 @@ app.*.map.json
 
 # Termux PRoot / talloc / shmem ELFs fetched by tool/fetch_proot.sh
 android/app/src/main/jniLibs/**/*.so
+# Phonon CPU TTS bridge (built from gradium-ai/xn-ptts with the NDK, see third_party/phonon/)
+!android/app/src/main/jniLibs/arm64-v8a/libptts_ffi.so
 
 pubspec.lock
 # Commit lockfiles for the packages checked by CI.

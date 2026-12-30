@@ -18,6 +18,9 @@ import io.flutter.embedding.android.FlutterSurfaceView
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
 import com.psyche.kelivo.workspace.WorkspacePlugin
+import com.psyche.kelivo.voice.DuplexTurnChannel
+import com.psyche.kelivo.voice.VoiceSessionChannel
+import com.psyche.kelivo.phonon.PhononTtsChannel
 import io.flutter.plugin.common.MethodChannel
 import com.crazecoder.openfile.OpenFilePlugin
 import com.dexterous.flutterlocalnotifications.FlutterLocalNotificationsPlugin
@@ -161,6 +164,14 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Full-duplex voice call foreground service channel. Re-attached per
+        // host on the shared engine; intentionally not detached on host cleanup
+        // so notification actions still reach the Dart session controller.
+        VoiceSessionChannel.attach(this, flutterEngine.dartExecutor.binaryMessenger)
+        // Adaptive turn-taking (DuplexTurn-Nano v2.1 CPU ONNX) model channel.
+        DuplexTurnChannel.attach(this, flutterEngine.dartExecutor.binaryMessenger)
+        // On-device Phonon CPU streaming TTS (libptts_ffi.so + bundled model).
+        PhononTtsChannel.attach(this, flutterEngine.dartExecutor.binaryMessenger)
         kelivo.safeLaunch.attach(this)
         // open_filex clears its handler on Activity detach but only registers
         // it on engine creation. Rebind the retained plugin for each new host.

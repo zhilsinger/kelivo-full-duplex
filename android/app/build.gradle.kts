@@ -18,7 +18,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.psyche.kelivo.fullduplex"
+        applicationId = "com.psyche.kelivo"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -42,8 +42,6 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            // Test package is arm64-v8a only; exclude stray prebuilt ABIs from AARs/jniLibs.
-            excludes += listOf("lib/armeabi-v7a/**", "lib/x86_64/**")
         }
     }
 
@@ -126,6 +124,8 @@ tasks.findByName("preBuild")?.dependsOn("fetchProot")
 dependencies {
     implementation("androidx.browser:browser:1.9.0")
     implementation("org.tukaani:xz:1.10")
+    // JNA backs the Phonon CPU TTS Kotlin wrapper (libptts_ffi.so, JNI-free C calls).
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
     // Required for core library desugaring (used by flutter_local_notifications)
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     testImplementation("junit:junit:4.13.2")

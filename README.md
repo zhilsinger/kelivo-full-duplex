@@ -1,19 +1,3 @@
-# Kelivo Full Duplex (unofficial Android preview)
-
-An independent modification of [Kelivo](https://github.com/Chevey339/kelivo), based on upstream v1.3.11 (commit `3ef8fec5673759c6572f479642d42dd3055ea688`). Modified on 2026-12-29.
-
-This preview adds an experimental full-duplex voice conversation interface, continuous microphone capture, native acoustic echo cancellation, and interruption handling, using Kelivo's existing chat, speech recognition, and speech synthesis configuration. It is not an official Kelivo release. Android package: `com.psyche.kelivo.fullduplex`, allowing installation alongside the upstream app.
-
-## Getting started
-
-Use Flutter 3.44.9 or newer (compatible Dart SDK required). Run `flutter pub get`, configure Android signing locally, then build with `flutter build apk --release --target-platform android-arm64 --build-number 96`. In the app, configure your own model provider, select a compatible offline speech-recognition model under Settings > TTS, and select a TTS engine. The waveform button opens full-duplex voice. Provider credentials, personal MCP configuration, chats, user files and signing keys are not provided.
-
-This is an early source preview, tested for basic voice conversation on a Pixel. Detailed latency, background call behavior, interruption reliability and other platforms are not yet validated. The planned expanded call UI and adaptive turn timing are not included.
-
-The project retains Kelivo's GNU AGPL v3 license and bundled dependency notices. The vendored Flutter AEC WebSocket plugin is credited to Ashraf K Salim under its MIT license; see `dependencies/flutter_auto_echo_cancellation_websocket/LICENSE` and its [upstream repository](https://github.com/aashiq-parinda/flutter_auto_echo_cancellation_websocket). All original project credits and documentation follow below.
-
----
-
 <div align="center">
 
 <img src="assets/app_icon.png" alt="Kelivo" width="112" />

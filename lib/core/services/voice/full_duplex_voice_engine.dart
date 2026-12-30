@@ -5,8 +5,12 @@ import 'package:flutter/foundation.dart';
 
 import '../../providers/asr_provider.dart';
 import '../asr/asr_service_options.dart';
+import 'adaptive_turn_taking.dart';
 import 'full_duplex_audio_bridge.dart';
+import 'phrase_chunker.dart';
 import 'plugin_asr_audio_capture.dart';
+import 'streaming_tts_adapter.dart';
+import 'turn_taking_policy.dart';
 
 // ignore_for_file: prefer_initializing_formals
 
@@ -28,9 +32,14 @@ class FullDuplexVoiceConfig {
     this.bargeInThreshold = 0.22,
     this.bargeInFrames = 5,
     this.endpointSilence = const Duration(milliseconds: 900),
+    this.extendedEndpointSilence = const Duration(milliseconds: 2200),
+    this.enablePhraseDetection = true,
+    this.adaptiveTurnTaking = false,
     this.tickInterval = const Duration(milliseconds: 50),
     this.replyStartTimeout = const Duration(seconds: 6),
     this.maxSpeechChunkLength = 180,
+    this.playbackSampleRate = 16000,
+    this.playbackTailGuard = const Duration(milliseconds: 100),
   });
 
   /// Input RMS level (0–1, plugin scale) that counts as user speech.
@@ -41,8 +50,22 @@ class FullDuplexVoiceConfig {
   final double bargeInThreshold;
   final int bargeInFrames;
 
-  /// Silence after speech that ends the user's turn.
+  /// Silence after speech that ends the user's turn (normal wait).
   final Duration endpointSilence;
+
+  /// Silence window applied when the partial transcript contains a
+  /// thinking-aloud phrase such as "hold on" or "let me think".
+  final Duration extendedEndpointSilence;
+
+  /// Enables deterministic partial-transcript phrase detection.
+  final bool enablePhraseDetection;
+
+  /// Feature flag for the adaptive DuplexTurn-Nano v2.1 CPU ONNX turn-taking
+  /// model. Off by default; when off, unavailable, or failing at runtime the
+  /// deterministic VAD + configurable silence + phrase-detection policy stays
+  /// active. Barge-in is never gated by this flag.
+  final bool adaptiveTurnTaking;
+
   final Duration tickInterval;
 
   /// How long to wait for an accepted chat message to start streaming before
@@ -51,6 +74,14 @@ class FullDuplexVoiceConfig {
 
   /// Upper bound for a single streamed sentence sent to TTS.
   final int maxSpeechChunkLength;
+
+  /// Sample rate assumed for streamed PCM playback completion tracking.
+  final int playbackSampleRate;
+
+  /// Extra wait after the estimated end of queued PCM to cover the native
+  /// AudioTrack buffer, so the last words are not cut off when listening
+  /// resumes.
+  final Duration playbackTailGuard;
 }
 
 /// Coordinates continuous post-AEC listening, the existing ASR provider, the
@@ -73,6 +104,9 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     required Future<void> Function() cancelReply,
     required String Function() readReplyText,
     required bool Function() isReplyActive,
+    StreamingTtsAdapter? ttsAdapter,
+    TurnTakingPolicy? turnTakingPolicy,
+    AdaptiveTurnTakingModel? adaptiveTurnModel,
     FullDuplexVoiceConfig config = const FullDuplexVoiceConfig(),
   }) : _bridge = bridge,
        _asr = asr,
@@ -84,6 +118,23 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
        _cancelReply = cancelReply,
        _readReplyText = readReplyText,
        _isReplyActive = isReplyActive,
+       _ttsAdapter = ttsAdapter,
+       _adaptiveModel = config.adaptiveTurnTaking
+           ? (adaptiveTurnModel ?? turnTakingPolicy?.adaptiveModel)
+           : null,
+       _turnPolicy =
+           turnTakingPolicy ??
+           TurnTakingPolicy(
+             normalSilence: config.endpointSilence,
+             extendedSilence: config.extendedEndpointSilence,
+             enablePhraseDetection: config.enablePhraseDetection,
+             adaptiveModel: config.adaptiveTurnTaking
+                 ? adaptiveTurnModel
+                 : null,
+           ),
+       _phraseChunker = SpeechPhraseChunker(
+         maxChunkLength: config.maxSpeechChunkLength,
+       ),
        _config = config;
 
   final FullDuplexAudioBridge _bridge;
@@ -96,6 +147,10 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   final Future<void> Function() _cancelReply;
   final String Function() _readReplyText;
   final bool Function() _isReplyActive;
+  final StreamingTtsAdapter? _ttsAdapter;
+  final AdaptiveTurnTakingModel? _adaptiveModel;
+  final TurnTakingPolicy _turnPolicy;
+  final SpeechPhraseChunker _phraseChunker;
   final FullDuplexVoiceConfig _config;
 
   FullDuplexVoiceState _state = FullDuplexVoiceState.idle;
@@ -108,7 +163,11 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   Timer? _tickTimer;
   StreamSubscription<double>? _levelSub;
   StreamSubscription<FullDuplexAecStatus>? _statusSub;
+  StreamSubscription<Uint8List>? _adaptiveCaptureSub;
   bool _asrListenerAttached = false;
+  bool _adaptiveInitStarted = false;
+  String? _adaptiveError;
+  AdaptiveTurnDecision? _adaptiveDecision;
 
   bool _asrReady = false;
   bool _asrStarting = false;
@@ -121,17 +180,67 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   int _replyOffset = 0;
   String _pendingSpeech = '';
   DateTime? _replyStartedAt;
+  String _lastUtterance = '';
 
   final Queue<String> _speechQueue = Queue<String>();
   bool _speaking = false;
   int? _activePumpEpoch;
   int _speechEpoch = 0;
 
+  /// Estimated wall-clock end of all PCM queued into the native playback
+  /// session. Reset on reply reset, barge-in, and stop.
+  DateTime? _queuedUntil;
+
+  /// Sample rate the native bridge was actually started with (ASR provider's
+  /// rate); streamed PCM is resampled to this rate by the TTS adapter.
+  int _activePlaybackSampleRate = 0;
+
   FullDuplexVoiceState get state => _state;
   String? get error => _error;
   double get inputLevel => _inputLevel;
   FullDuplexAecStatus? get aecStatus => _aecStatus;
   String get partialTranscript => _asr.transcript;
+
+  /// Last finalized user utterance sent to chat in this session.
+  String get lastUtterance => _lastUtterance;
+
+  /// Monotonic generation counter; increments on every barge-in and stop.
+  int get speechEpoch => _speechEpoch;
+
+  /// Sample rate streamed PCM plays at for the active session.
+  int get playbackSampleRate => _activePlaybackSampleRate > 0
+      ? _activePlaybackSampleRate
+      : _config.playbackSampleRate;
+
+  /// Diagnostic name of the active TTS adapter (if one was supplied).
+  String? get ttsAdapterName => _ttsAdapter?.name;
+
+  bool get ttsAdapterIsStreaming => _ttsAdapter?.isStreaming ?? false;
+
+  /// Whether the adaptive turn-taking model is configured and ready.
+  bool get adaptiveTurnTakingAvailable =>
+      _config.adaptiveTurnTaking && (_adaptiveModel?.isReady ?? false);
+
+  /// Feature flag is on and the model finished loading and is running.
+  bool get adaptiveTurnTakingActive => adaptiveTurnTakingAvailable;
+
+  /// Human-readable adaptive turn-taking state for diagnostics/UI.
+  String get adaptiveTurnStatusLabel {
+    if (!_config.adaptiveTurnTaking) return 'off';
+    final model = _adaptiveModel;
+    if (model == null) return 'fallback: model unavailable';
+    if (model.isReady) return 'active: ${model.modelId}';
+    final error = _adaptiveError ?? model.lastError;
+    if (error != null && error.isNotEmpty) {
+      final trimmed = error.length > 48 ? '${error.substring(0, 48)}…' : error;
+      return 'fallback: $trimmed';
+    }
+    return 'initializing';
+  }
+
+  /// Latest adaptive turn-taking decision (null until a 40 ms tick ran).
+  AdaptiveTurnDecision? get lastAdaptiveTurnDecision => _adaptiveDecision;
+
   bool get isActive =>
       _state == FullDuplexVoiceState.starting ||
       _state == FullDuplexVoiceState.listening ||
@@ -187,10 +296,15 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     });
     _asr.addListener(_onAsrChanged);
     _asrListenerAttached = true;
+    if (_adaptiveModel != null) {
+      // Feed the AEC-cancelled capture stream into the streaming model. This
+      // only feeds turn-taking; the engine's barge-in path stays independent.
+      _adaptiveCaptureSub = _bridge.captureStream.listen(_onAdaptiveAudio);
+      unawaited(_initAdaptiveModel());
+    }
 
-    final started = await _bridge.start(
-      sampleRate: AsrProvider.sampleRateOf(options),
-    );
+    final sessionSampleRate = AsrProvider.sampleRateOf(options);
+    final started = await _bridge.start(sampleRate: sessionSampleRate);
     if (_disposed || _stopped) {
       await _teardown();
       return;
@@ -199,10 +313,45 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
       _fail('Microphone permission was denied or the audio engine failed.');
       return;
     }
+    _activePlaybackSampleRate = sessionSampleRate;
 
     _tickTimer = Timer.periodic(_config.tickInterval, (_) => _tick());
     _setState(FullDuplexVoiceState.listening);
     await _startAsr();
+  }
+
+  /// Stops assistant speech/playback for the current turn without ending the
+  /// call or cancelling chat generation (used by the call overlay's stop
+  /// control). Works for both provider playback and Phonon PCM streamed into
+  /// the native AEC bridge: it invalidates the speech epoch so an in-flight
+  /// synthesis/playback pump unwinds, cancels the adapter (Phonon or provider),
+  /// calls the provider stop hook, clears the native AudioTrack queue, and
+  /// resumes listening. Any reply text produced after this point is ignored
+  /// until the next user turn.
+  Future<void> stopSpeaking() async {
+    if (_disposed || _stopped) return;
+    _speechEpoch++;
+    _speechQueue.clear();
+    _pendingSpeech = '';
+    _queuedUntil = null;
+    _awaitingReply = false;
+    _speaking = false;
+    _bargeFrames = 0;
+    _adaptiveDecision = null;
+    _adaptiveModel?.resetTurn();
+    try {
+      await _ttsAdapter?.cancel();
+    } catch (_) {}
+    try {
+      await _stopSpeech();
+    } catch (_) {}
+    try {
+      await _bridge.clearPlayback();
+    } catch (_) {}
+    if (!_disposed && !_stopped) {
+      _resumeListening();
+      notifyListeners();
+    }
   }
 
   /// Ends the session and releases microphone/audio ownership.
@@ -214,9 +363,15 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _speechEpoch++;
     _speechQueue.clear();
     _pendingSpeech = '';
+    _queuedUntil = null;
     _awaitingReply = false;
     _speaking = false;
     _speechActive = false;
+    _adaptiveDecision = null;
+    _adaptiveModel?.resetTurn();
+    try {
+      await _ttsAdapter?.cancel();
+    } catch (_) {}
     await _teardown();
     if (!_disposed) {
       _setState(FullDuplexVoiceState.idle);
@@ -230,6 +385,8 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _levelSub = null;
     await _statusSub?.cancel();
     _statusSub = null;
+    await _adaptiveCaptureSub?.cancel();
+    _adaptiveCaptureSub = null;
     if (_asrListenerAttached) {
       _asr.removeListener(_onAsrChanged);
       _asrListenerAttached = false;
@@ -248,6 +405,32 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     try {
       await _bridge.stop();
     } catch (_) {}
+  }
+
+  Future<void> _initAdaptiveModel() async {
+    final model = _adaptiveModel;
+    if (model == null || _adaptiveInitStarted) return;
+    _adaptiveInitStarted = true;
+    bool ready = false;
+    try {
+      ready = await model.initialize();
+    } catch (error) {
+      _adaptiveError = error.toString();
+    }
+    if (_disposed || _stopped) return;
+    if (!ready) {
+      _adaptiveError ??= model.lastError ?? 'model initialization failed';
+    } else {
+      _adaptiveError = null;
+    }
+    notifyListeners();
+  }
+
+  void _onAdaptiveAudio(Uint8List pcm16) {
+    if (_disposed || _stopped) return;
+    final model = _adaptiveModel;
+    if (model == null || !model.isReady) return;
+    model.pushAudioChunk(pcm16);
   }
 
   Future<void> _startAsr() async {
@@ -291,6 +474,12 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _inputLevel = level;
     if (_asrReady && !_finishing) {
       if (level >= _config.speechThreshold) {
+        if (!_speechActive) {
+          // New turn: clear per-turn adaptive latches; streaming model state
+          // stays continuous.
+          _adaptiveDecision = null;
+          _adaptiveModel?.resetTurn();
+        }
         _speechActive = true;
         _lastVoiceAt = DateTime.now();
       }
@@ -310,13 +499,25 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   void _tick() {
     if (_disposed || _stopped) return;
     final now = DateTime.now();
-    if (_asrReady &&
-        !_finishing &&
-        _speechActive &&
-        _lastVoiceAt != null &&
-        now.difference(_lastVoiceAt!) >= _config.endpointSilence) {
-      unawaited(_completeUtterance());
-      return;
+    if (_asrReady && !_finishing && _speechActive && _lastVoiceAt != null) {
+      // Adaptive model only influences the endpoint silence window. Barge-in
+      // stays on its own independent level-threshold path above.
+      final model = _adaptiveModel;
+      if (model != null && model.isReady) {
+        final decision = model.evaluate(
+          agentSpeaking: _assistantBusy,
+          hasUserSpeech: _speechActive,
+        );
+        if (decision != null) _adaptiveDecision = decision;
+      }
+      final silence = _turnPolicy.silenceFor(
+        _asr.transcript,
+        adaptiveDecision: _adaptiveDecision,
+      );
+      if (now.difference(_lastVoiceAt!) >= silence) {
+        unawaited(_completeUtterance());
+        return;
+      }
     }
     if (_awaitingReply || _speaking) _pollReply(now);
   }
@@ -325,6 +526,8 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     if (_finishing || _disposed || _stopped) return;
     _finishing = true;
     _speechActive = false;
+    _adaptiveDecision = null;
+    _adaptiveModel?.resetTurn();
     _bargeFrames = 0;
     _asrReady = false;
     _setState(FullDuplexVoiceState.transcribing);
@@ -342,6 +545,7 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _finishing = false;
     if (_disposed || _stopped) return;
 
+    _lastUtterance = text;
     if (text.isEmpty) {
       _setState(FullDuplexVoiceState.listening);
       await _startAsr();
@@ -374,6 +578,7 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _replyOffset = 0;
     _pendingSpeech = '';
     _speechQueue.clear();
+    _queuedUntil = null;
     _awaitingReply = false;
     _speaking = false;
   }
@@ -418,58 +623,33 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     if (_speechQueue.isNotEmpty) unawaited(_pumpSpeech());
   }
 
-  int _sentenceBoundary(String text, {required bool force}) {
-    const hardStop = '。！？';
-    const softStop = '.!?';
-    for (var i = 0; i < text.length; i++) {
-      final char = text[i];
-      final isHard = hardStop.contains(char);
-      final isSoft = softStop.contains(char);
-      if (!isHard && !isSoft) {
-        if (char == '\n' && i + 1 >= 8) return i + 1;
-        continue;
-      }
-      final next = i + 1 < text.length ? text[i + 1] : null;
-      // A soft stop only ends a sentence when followed by whitespace or end of
-      // the currently received text; this avoids splitting decimals like 3.14.
-      final endsHere = isHard || next == null || _isSpace(next);
-      if (!endsHere) continue;
-      var end = i + 1;
-      while (end < text.length && _isSpace(text[end])) {
-        end++;
-      }
-      if (isHard || next != null || force) return end;
-      // Soft stop at the current end of stream: wait for more text unless
-      // forced at reply end.
-      if (i + 1 >= 8) return end;
-    }
-    if (text.length >= _config.maxSpeechChunkLength) {
-      final whitespace = text.lastIndexOf(
-        RegExp(r'\s'),
-        _config.maxSpeechChunkLength,
-      );
-      return whitespace > 0 ? whitespace + 1 : _config.maxSpeechChunkLength;
-    }
-    return force ? text.length : -1;
-  }
-
-  static bool _isSpace(String char) =>
-      char == ' ' || char == '\n' || char == '\t' || char == '\r';
+  int _sentenceBoundary(String text, {required bool force}) =>
+      _phraseChunker.nextBoundary(text, force: force);
 
   Future<void> _pumpSpeech() async {
     if (_activePumpEpoch == _speechEpoch) return;
     final epoch = _speechEpoch;
     _activePumpEpoch = epoch;
     try {
-      while (!_disposed &&
-          !_stopped &&
-          epoch == _speechEpoch &&
-          _speechQueue.isNotEmpty) {
-        final chunk = _speechQueue.removeFirst();
-        if (chunk.trim().isEmpty) continue;
-        _speaking = true;
-        _setState(FullDuplexVoiceState.speaking);
-        await _speak(chunk);
+      while (!_disposed && !_stopped && epoch == _speechEpoch) {
+        // Synthesize/enqueue queued phrase chunks back-to-back: with the
+        // streaming adapter, synthesis of chunk N+1 overlaps playback of N.
+        while (!_disposed &&
+            !_stopped &&
+            epoch == _speechEpoch &&
+            _speechQueue.isNotEmpty) {
+          final chunk = _speechQueue.removeFirst();
+          if (chunk.trim().isEmpty) continue;
+          _speaking = true;
+          _setState(FullDuplexVoiceState.speaking);
+          await _speakChunk(chunk, epoch);
+        }
+        if (_disposed || _stopped || epoch != _speechEpoch) break;
+        // Playback completion tracking: wait for everything enqueued into the
+        // native AudioTrack (including a newly arrived chunk) to drain.
+        await _awaitPlaybackDrained(epoch);
+        if (_disposed || _stopped || epoch != _speechEpoch) break;
+        if (_speechQueue.isEmpty) break;
       }
     } catch (error) {
       if (!_disposed && !_stopped) {
@@ -487,6 +667,71 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     }
   }
 
+  /// Speaks one phrase chunk. With a streaming PCM adapter, chunks are routed
+  /// into the native AEC playback session; otherwise the existing provider
+  /// `speak` path runs unchanged (non-streaming fallback).
+  Future<void> _speakChunk(String chunk, int epoch) async {
+    final adapter = _ttsAdapter;
+    if (adapter == null) {
+      await _speak(chunk);
+      return;
+    }
+    if (!adapter.isStreaming) {
+      await adapter.synthesize(chunk).drain<void>();
+      return;
+    }
+    var bytes = 0;
+    try {
+      await for (final pcm in adapter.synthesize(chunk)) {
+        if (_disposed || _stopped || epoch != _speechEpoch) break;
+        if (pcm.isEmpty) continue;
+        bytes += pcm.length;
+        _scheduleQueuedPlayback(pcm.length);
+        await _bridge.enqueuePlayback(pcm);
+      }
+    } catch (error) {
+      // A streaming source that fails before yielding audio degrades to the
+      // existing provider speak path so the reply is not lost.
+      if (bytes == 0 && !_disposed && !_stopped && epoch == _speechEpoch) {
+        await _speak(chunk);
+      }
+      return;
+    }
+    // When bytes == 0 the adapter either cancelled, or it ran the provider
+    // fallback internally (which completes with playback).
+  }
+
+  /// Extends the playback-completion timeline by [bytes] of mono PCM16.
+  void _scheduleQueuedPlayback(int bytes) {
+    if (bytes <= 0) return;
+    final now = DateTime.now();
+    final bytesPerSecond = playbackSampleRate * 2;
+    final duration = Duration(
+      microseconds: (bytes * 1000000) ~/ bytesPerSecond,
+    );
+    final current = _queuedUntil;
+    final base = (current != null && current.isAfter(now)) ? current : now;
+    _queuedUntil = base.add(duration);
+  }
+
+  /// Waits until the queued PCM has had time to play out on the native
+  /// AudioTrack, or until the epoch is invalidated. Aborts promptly on
+  /// barge-in/stop because those increment [_speechEpoch] and clear playback.
+  Future<void> _awaitPlaybackDrained(int epoch) async {
+    bool valid() => !_disposed && !_stopped && epoch == _speechEpoch;
+    var until = _queuedUntil;
+    if (until == null) return;
+    final guardEnd = until.add(_config.playbackTailGuard);
+    while (valid() && DateTime.now().isBefore(guardEnd)) {
+      final remaining = guardEnd.difference(DateTime.now());
+      final step = remaining > const Duration(milliseconds: 20)
+          ? const Duration(milliseconds: 20)
+          : remaining;
+      await Future<void>.delayed(step.isNegative ? Duration.zero : step);
+    }
+    if (epoch == _speechEpoch) _queuedUntil = null;
+  }
+
   void _resumeListening() {
     if (_disposed || _stopped || _state == FullDuplexVoiceState.error) return;
     if (_state != FullDuplexVoiceState.listening) {
@@ -500,12 +745,18 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _speechEpoch++;
     _speechQueue.clear();
     _pendingSpeech = '';
+    _queuedUntil = null;
     _awaitingReply = false;
     _speaking = false;
+    _adaptiveDecision = null;
+    _adaptiveModel?.resetTurn();
     _bargeFrames = 0;
     _speechActive = true;
     _lastVoiceAt = DateTime.now();
     _setState(FullDuplexVoiceState.listening);
+    try {
+      await _ttsAdapter?.cancel();
+    } catch (_) {}
     try {
       await _stopSpeech();
     } catch (_) {}
