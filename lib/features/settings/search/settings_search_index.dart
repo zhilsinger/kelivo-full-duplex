@@ -77,7 +77,7 @@ extension SettingsSearchDestinationDetails on SettingsSearchDestination {
     SettingsSearchDestination.defaultModel => l.settingsPageDefaultModel,
     SettingsSearchDestination.compression => l.compressionSettingsTitle,
     SettingsSearchDestination.search => l.settingsPageSearch,
-    SettingsSearchDestination.tts => l.settingsPageTts,
+    SettingsSearchDestination.tts => l.ttsServicesPageTitle,
     SettingsSearchDestination.mcp => l.settingsPageMcp,
     SettingsSearchDestination.workspace => l.settingsPageWorkspace,
     SettingsSearchDestination.skills => l.settingsPageSkills,
@@ -423,10 +423,10 @@ class SettingsSearchIndex {
     add(
       'tts',
       SettingsSearchDestination.tts,
-      (l) => l.settingsPageTts,
+      (l) => l.ttsServicesPageTitle,
       page: true,
       keywords:
-          'tts asr stt speech voice audio recognition whisper 语音 語音 朗读 朗讀 识别 識別 声音 聲音 转文字',
+          'tts asr stt speech voice audio recognition whisper voice call full-duplex avatar progress recording recordings replay save voice input 语音 語音 朗读 朗讀 识别 識別 声音 聲音 转文字 语音通话 全双工 头像 进度 录音 錄音 回放',
     );
     add(
       'mcp',

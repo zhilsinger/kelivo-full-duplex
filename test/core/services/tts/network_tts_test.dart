@@ -253,8 +253,8 @@ void main() {
       });
       expect(azure, isA<AzureTtsOptions>());
       expect((azure as AzureTtsOptions).baseUrl, isEmpty);
-      expect(azure.language, 'zh-CN');
-      expect(azure.voice, 'zh-CN-XiaoxiaoNeural');
+      expect(azure.language, 'en-US');
+      expect(azure.voice, 'en-US-JennyNeural');
       expect(
         isValidAzureTtsEndpoint('https://eastus.tts.speech.microsoft.com'),
         isTrue,

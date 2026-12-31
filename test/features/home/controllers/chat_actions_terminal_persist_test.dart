@@ -31,6 +31,28 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../support/business_test_harness.dart';
+import '../../../support/provider_notice_fixtures.dart';
+
+class _OutcomeBackground extends MobileBackgroundCoordinator {
+  _OutcomeBackground() : super(platform: TargetPlatform.linux);
+  final outcomes = <BackgroundTaskOutcome>[];
+
+  @override
+  Future<void> finish(
+    String id,
+    BackgroundTaskOutcome outcome, {
+    bool resultPersisted = true,
+    String? replyPreview,
+  }) async {
+    outcomes.add(outcome);
+    await super.finish(
+      id,
+      outcome,
+      resultPersisted: resultPersisted,
+      replyPreview: replyPreview,
+    );
+  }
+}
 
 class _BalanceRecordingSettings extends SettingsProvider {
   _BalanceRecordingSettings() : super(createBusinessTestPreferences());
@@ -1051,4 +1073,189 @@ void main() {
       await background.setAudioOwner('speechBuffering', false);
     },
   );
+
+  const seanAiNotice =
+      '你的 Sean AI 免费体验次数用完啦～刚才的对话已保留\n\n'
+      '• 立刻续聊（每天仅 ¥2.27 起 · 月卡立减 ¥30）：\n'
+      'DeepSeek / Gemini 无限月卡 ¥68（立减 ¥15），微信/支付宝 30 秒回\n'
+      'Kelivo 接着聊: https://go.toter.me/buy?from=kelivo';
+
+  StreamingState noticeState(
+    SettingsProvider settings, {
+    String apiKey = '',
+    List<MessagePart>? seedParts,
+    bool generateTitleOnFinish = true,
+  }) {
+    final state = StreamingState(
+      GenerationContext(
+        assistantMessage: ChatMessage(
+          id: 'notice-reply',
+          role: 'assistant',
+          conversationId: 'conversation-1',
+          isStreaming: true,
+          parts: seedParts,
+        ),
+        apiMessages: const [],
+        userImagePaths: const [],
+        providerKey: 'test',
+        modelId: 'test-model',
+        assistant: null,
+        settings: settings,
+        config: ProviderConfig(
+          id: 'test',
+          enabled: true,
+          name: 'Test Provider',
+          apiKey: apiKey,
+          baseUrl: '',
+        ),
+        toolDefs: const [],
+        supportsReasoning: false,
+        enableReasoning: false,
+        streamOutput: true,
+        generateTitleOnFinish: generateTitleOnFinish,
+      ),
+    )..requestStartedAt = DateTime.now();
+    return state;
+  }
+
+  testWidgets(
+    'Sean AI quota notice persists as a failed quota card, never history or TTS',
+    (tester) async {
+      const secret = 'sk-test-provider-secret-12345';
+      final service = _ThrowingFinalizeChatService(failCompletion: false);
+      final settings = _BalanceRecordingSettings();
+      final background = _OutcomeBackground();
+      addTearDown(settings.dispose);
+      addTearDown(background.dispose);
+      final finished = <ChatMessage>[];
+      final titles = <String>[];
+      final summaries = <String>[];
+      final suggestions = <String>[];
+      late ChatActions actions;
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsProvider>.value(
+          value: settings,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Builder(
+              builder: (context) {
+                actions = _actionsFor(
+                  context,
+                  service,
+                  settings,
+                  background,
+                ).actions;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      );
+      addTearDown(actions.streamController.dispose);
+      actions.onAssistantMessageFinished = (message) async {
+        finished.add(message);
+      };
+      actions.onMaybeGenerateTitle = (id, {String? firstUserText}) {
+        titles.add(id);
+      };
+      actions.onMaybeGenerateSummary = summaries.add;
+      actions.onMaybeGenerateSuggestions = suggestions.add;
+
+      final state = noticeState(
+        settings,
+        apiKey: secret,
+        seedParts: const [ReasoningPart('hidden thinking'), TextPart('')],
+      );
+      state.fullContentRaw = '$seanAiNotice\nkey: $secret';
+      await actions.debugFinishStreaming(state);
+
+      expect(service.terminalStates, [GenerationRunState.failed]);
+      expect(service.lastErrorCode, 'provider_quota_exhausted');
+      final saved = service.lastMessage!;
+      expect(saved.content, '');
+      expect(saved.parts.whereType<TextPart>(), isEmpty);
+      expect(saved.parts.whereType<ReasoningPart>(), isEmpty);
+      expect(saved.reasoningText ?? '', isEmpty);
+      final quota = saved.parts.whereType<ProviderQuotaErrorPart>().single;
+      expect(quota.providerName, 'Test Provider');
+      expect(quota.balance, isFalse);
+      expect(quota.raw, contains('免费体验次数用完'));
+      expect(quota.raw, isNot(contains(secret)));
+      expect(quota.raw, contains('***'));
+      expect(saved.isStreaming, isFalse);
+      expect(finished, isEmpty);
+      expect(titles, isEmpty);
+      expect(summaries, isEmpty);
+      expect(suggestions, isEmpty);
+      expect(settings.balanceReplies, ['test']);
+      expect(background.outcomes, [BackgroundTaskOutcome.failed]);
+    },
+  );
+
+  testWidgets('notice-like text on a tool-call turn stays a completed answer', (
+    tester,
+  ) async {
+    final service = _ThrowingFinalizeChatService(failCompletion: false);
+    final settings = _BalanceRecordingSettings();
+    final background = _OutcomeBackground();
+    addTearDown(settings.dispose);
+    addTearDown(background.dispose);
+    late ChatActions actions;
+    await tester.pumpWidget(
+      ChangeNotifierProvider<SettingsProvider>.value(
+        value: settings,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Builder(
+            builder: (context) {
+              actions = _actionsFor(
+                context,
+                service,
+                settings,
+                background,
+              ).actions;
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      ),
+    );
+    addTearDown(actions.streamController.dispose);
+    final state = noticeState(
+      settings,
+      seedParts: const [
+        ToolCallPart('{"id":"call_1","name":"search_web"}'),
+        TextPart(seanAiNotice),
+      ],
+      generateTitleOnFinish: false,
+    );
+    await actions.debugFinishStreaming(state);
+
+    expect(service.terminalStates, [GenerationRunState.completed]);
+    expect(service.lastErrorCode, isNull);
+    final saved = service.lastMessage!;
+    expect(saved.content, contains('免费体验次数用完'));
+    expect(saved.parts.whereType<ProviderQuotaErrorPart>(), isEmpty);
+    expect(saved.parts.whereType<ToolCallPart>(), hasLength(1));
+    expect(background.outcomes, [BackgroundTaskOutcome.completed]);
+  });
+
+  test('background notification titles never use a provider notice', () {
+    expect(
+      ChatActions.backgroundConversationTitle(seanAiQuotaNoticeMarkdown),
+      'Kelivo',
+    );
+    expect(
+      ChatActions.backgroundConversationTitle(seanAiQuotaNoticeHeader),
+      'Kelivo',
+    );
+    expect(ChatActions.backgroundConversationTitle(''), 'Kelivo');
+    expect(ChatActions.backgroundConversationTitle(null), 'Kelivo');
+    expect(
+      ChatActions.backgroundConversationTitle('Dark mode chat'),
+      'Dark mode chat',
+    );
+  });
 }

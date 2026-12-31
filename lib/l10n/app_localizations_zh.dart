@@ -101,6 +101,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsPageTts => '语音服务';
 
   @override
+  String get settingsPageVoiceServicesSubtitle => '语音合成、语音识别、全双工通话';
+
+  @override
   String get settingsPageMcp => 'MCP';
 
   @override
@@ -3276,6 +3279,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatInputBarHint => '输入消息与AI聊天';
 
   @override
+  String get chatInputBarSendMessage => '发送消息';
+
+  @override
   String get chatInputBarSelectModelTooltip => '选择模型';
 
   @override
@@ -3316,6 +3322,22 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get chatInputBarVoiceSavingAudio => '正在保存录音…';
+
+  @override
+  String get voiceInputSettingsSectionTitle => '语音输入';
+
+  @override
+  String get voiceRecordingSettingTitle => '保存语音录音';
+
+  @override
+  String get voiceRecordingSettingDescription =>
+      '将已转文字的语音输入的音频保存在此设备上，并附加到已发送的消息中，以便在聊天中重新播放，无需再次请求模型或消耗令牌。仅保存在本机；系统语音识别不可用。';
+
+  @override
+  String get voiceRecordingPlaybackLabel => '语音录音';
+
+  @override
+  String get voiceRecordingUnavailable => '语音录音不可用';
 
   @override
   String get audioClipPlayTooltip => '播放音频';
@@ -7298,6 +7320,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get temporaryChatEmptyMessage => '临时对话不显示在历史记录，退出后将被完全删除';
+
+  @override
+  String get newChatEmptyStateHint => '在下方输入消息，或选择快捷短语开始对话。';
 
   @override
   String get temporaryChatToggleTooltip => '切换临时对话';
@@ -20605,6 +20630,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get settingsPageTts => '语音服务';
 
   @override
+  String get settingsPageVoiceServicesSubtitle => '语音合成、语音识别、全双工通话';
+
+  @override
   String get settingsPageMcp => 'MCP';
 
   @override
@@ -23780,6 +23808,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get chatInputBarHint => '输入消息与AI聊天';
 
   @override
+  String get chatInputBarSendMessage => '发送消息';
+
+  @override
   String get chatInputBarSelectModelTooltip => '选择模型';
 
   @override
@@ -23820,6 +23851,22 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get chatInputBarVoiceSavingAudio => '正在保存录音…';
+
+  @override
+  String get voiceInputSettingsSectionTitle => '语音输入';
+
+  @override
+  String get voiceRecordingSettingTitle => '保存语音录音';
+
+  @override
+  String get voiceRecordingSettingDescription =>
+      '将已转文字的语音输入的音频保存在此设备上，并附加到已发送的消息中，以便在聊天中重新播放，无需再次请求模型或消耗令牌。仅保存在本机；系统语音识别不可用。';
+
+  @override
+  String get voiceRecordingPlaybackLabel => '语音录音';
+
+  @override
+  String get voiceRecordingUnavailable => '语音录音不可用';
 
   @override
   String get audioClipPlayTooltip => '播放音频';
@@ -27802,6 +27849,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get temporaryChatEmptyMessage => '临时对话不显示在历史记录，退出后将被完全删除';
+
+  @override
+  String get newChatEmptyStateHint => '在下方输入消息，或选择快捷短语开始对话。';
 
   @override
   String get temporaryChatToggleTooltip => '切换临时对话';
@@ -41109,6 +41159,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get settingsPageTts => '語音服務';
 
   @override
+  String get settingsPageVoiceServicesSubtitle => 'TTS、語音辨識、全雙工通話';
+
+  @override
   String get settingsPageMcp => 'MCP';
 
   @override
@@ -44297,6 +44350,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get chatInputBarHint => '輸入訊息與AI聊天';
+
+  @override
+  String get chatInputBarSendMessage => '傳送訊息';
 
   @override
   String get chatInputBarSelectModelTooltip => '選擇模型';
@@ -48337,6 +48393,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get temporaryChatEmptyMessage => '臨時對話不會顯示在歷史記錄中，退出後將被完全刪除';
+
+  @override
+  String get newChatEmptyStateHint => '在下方輸入訊息，或選擇快速短語開始對話。';
 
   @override
   String get temporaryChatToggleTooltip => '切換臨時對話';

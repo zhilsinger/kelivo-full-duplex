@@ -7,6 +7,7 @@ import '../l10n/app_localizations.dart';
 import '../shared/animations/widgets.dart';
 import '../shared/widgets/snackbar.dart';
 import '../core/services/chat/chat_service.dart';
+import '../core/services/chat/conversation_title_policy.dart';
 import '../core/models/conversation.dart';
 import '../theme/app_font_weights.dart';
 import '../features/home/controllers/chat_actions.dart';
@@ -67,7 +68,13 @@ class _ChatHistoryDesktopDialogState extends State<_ChatHistoryDesktopDialog> {
     final q = _searchCtrl.text.trim().toLowerCase();
     final filtered = q.isEmpty
         ? all
-        : all.where((c) => c.title.toLowerCase().contains(q)).toList();
+        : all
+              .where(
+                (c) => (ConversationTitlePolicy.sanitize(c.title) ?? '')
+                    .toLowerCase()
+                    .contains(q),
+              )
+              .toList();
     final pinned = filtered.where((c) => c.isPinned).toList();
     final others = filtered.where((c) => !c.isPinned).toList();
 
@@ -331,6 +338,7 @@ class _ConversationTileDesktopState extends State<_ConversationTileDesktop> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final l10n = AppLocalizations.of(context)!;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = context.appColors.surfaceFill;
     final border = cs.outlineVariant.withValues(alpha: 0.16);
@@ -379,7 +387,10 @@ class _ConversationTileDesktopState extends State<_ConversationTileDesktop> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          widget.conversation.title,
+                          ConversationTitlePolicy.displayTitle(
+                            widget.conversation.title,
+                            l10n.titleForLocale,
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

@@ -492,6 +492,55 @@ void main() {
       },
     );
 
+    test('rewrites voice_recording uri and keeps its duration', () async {
+      await repository.putMigrationBatch(
+        conversations: [
+          Conversation(
+            id: 'voice-conv',
+            title: 'Voice',
+            messageIds: const ['voice-msg'],
+          ),
+        ],
+        messages: [
+          (
+            message: ChatMessage(
+              id: 'voice-msg',
+              conversationId: 'voice-conv',
+              role: 'user',
+              parts: const [
+                VoiceRecordingPart(
+                  uri: '/old/sandboxoldtoken/upload/voice_recordings/a.wav',
+                  durationMs: 4321,
+                ),
+              ],
+            ),
+            messageOrder: 0,
+          ),
+        ],
+        toolEventsByMessageId: const {},
+        geminiSignaturesByMessageId: const {},
+      );
+
+      final result = await repository.migrateSandboxPaths(
+        targetVersion: 1,
+        targetRoot: '/new',
+        batchSize: 1,
+        rewriteUri: (uri) =>
+            uri.replaceFirst('/old/sandboxoldtoken/', '/new/sandboxnewtoken/'),
+      );
+
+      expect(result.ran, isTrue);
+      expect(result.updatedMessages, 2);
+      final migrated = (await repository.getMessagesRange(
+        'voice-conv',
+        start: 0,
+        limit: 10,
+      )).single;
+      final voice = migrated.parts.whereType<VoiceRecordingPart>().single;
+      expect(voice.uri, '/new/sandboxnewtoken/upload/voice_recordings/a.wav');
+      expect(voice.durationMs, 4321);
+    });
+
     test('拒绝高于当前实现的已有 migration version', () async {
       await repository.migrateSandboxPaths(
         targetVersion: 2,

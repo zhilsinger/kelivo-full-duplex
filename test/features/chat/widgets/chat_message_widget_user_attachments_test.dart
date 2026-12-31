@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import "../../../support/business_test_harness.dart";
 import 'package:Kelivo/features/chat/pages/image_viewer_page.dart';
@@ -7,9 +9,14 @@ import 'package:Kelivo/core/models/chat_message.dart';
 import 'package:audioplayers_platform_interface/audioplayers_platform_interface.dart';
 import 'package:Kelivo/core/models/message_part.dart';
 import 'package:Kelivo/core/providers/settings_provider.dart';
+import 'package:Kelivo/core/providers/tts_provider.dart';
 import 'package:Kelivo/core/providers/user_provider.dart';
+import 'package:Kelivo/features/home/services/ask_user_interaction_service.dart';
+import 'package:Kelivo/features/home/services/tool_approval_service.dart';
 import 'package:Kelivo/features/chat/widgets/chat_message_widget.dart';
+import 'package:Kelivo/shared/widgets/audio_clip_player.dart';
 import 'package:Kelivo/utils/safe_resize_image.dart';
+import 'package:Kelivo/utils/sandbox_path_resolver.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:Kelivo/shared/widgets/snackbar.dart';
 import 'package:flutter/material.dart';
@@ -32,6 +39,12 @@ Widget _harness(Widget child) {
         create: (_) =>
             UserProvider(preferences: createBusinessTestPreferences()),
       ),
+      ChangeNotifierProvider(
+        create: (_) =>
+            TtsProvider(preferences: createBusinessTestPreferences()),
+      ),
+      ChangeNotifierProvider(create: (_) => ToolApprovalService()),
+      ChangeNotifierProvider(create: (_) => AskUserInteractionService()),
     ],
     child: MaterialApp(
       locale: const Locale('en'),
@@ -588,6 +601,214 @@ void main() {
     // Drain snackbar auto-dismiss timer so the test binding stays clean.
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
+  });
+
+  group('saved voice recordings', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('kelivo_voice_message_');
+      SandboxPathResolver.debugSetDirs(
+        docsDir: tempDir.path,
+        supportDir: tempDir.path,
+      );
+    });
+
+    tearDown(() async {
+      SandboxPathResolver.debugSetDirs(docsDir: null, supportDir: null);
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+
+    File writeRecording(String name) {
+      final file = File('${tempDir.path}/upload/voice_recordings/$name');
+      file.parent.createSync(recursive: true);
+      file.writeAsBytesSync(Uint8List(44 + 1600));
+      return file;
+    }
+
+    void installFakePlayers(FakeAudioplayersPlatform platform) {
+      final previous = AudioplayersPlatformInterface.instance;
+      final previousGlobal = GlobalAudioplayersPlatformInterface.instance;
+      AudioplayersPlatformInterface.instance = platform;
+      GlobalAudioplayersPlatformInterface.instance =
+          FakeGlobalAudioplayersPlatform();
+      addTearDown(() {
+        AudioplayersPlatformInterface.instance = previous;
+        GlobalAudioplayersPlatformInterface.instance = previousGlobal;
+      });
+    }
+
+    testWidgets('user recording renders a playable row with its duration', (
+      tester,
+    ) async {
+      final platform = FakeAudioplayersPlatform();
+      installFakePlayers(platform);
+      final file = writeRecording('voice_1.wav');
+      await tester.pumpWidget(
+        _harness(
+          ChatMessageWidget(
+            showUserAvatar: false,
+            message: ChatMessage(
+              id: 'user-voice',
+              role: 'user',
+              conversationId: 'conversation-voice',
+              parts: const [
+                TextPart('listen to this'),
+                VoiceRecordingPart(
+                  uri: 'kelivo-file:///upload/voice_recordings/voice_1.wav',
+                  durationMs: 3200,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      final row = find.byKey(
+        const ValueKey('user-message-attachment:user-voice:1'),
+      );
+      expect(row, findsOneWidget);
+      expect(tester.widget(row), isA<AudioClipPlayer>());
+      expect(find.text('Voice recording'), findsOneWidget);
+      expect(find.text('0:03'), findsOneWidget);
+      expect(find.byTooltip('Play audio'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Play audio'));
+      for (
+        var i = 0;
+        i < 50 && find.byTooltip('Pause').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(find.byTooltip('Pause'), findsOneWidget);
+      expect(platform.resumed, contains(file.path));
+
+      await tester.tap(find.byTooltip('Pause'));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('missing recording shows the unavailable state', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _harness(
+          ChatMessageWidget(
+            showUserAvatar: false,
+            message: ChatMessage(
+              id: 'user-missing-voice',
+              role: 'user',
+              conversationId: 'conversation-missing-voice',
+              parts: const [
+                VoiceRecordingPart(
+                  uri: 'kelivo-file:///upload/voice_recordings/missing.wav',
+                  durationMs: 5000,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      expect(
+        find.byKey(
+          const ValueKey('user-message-attachment:user-missing-voice:0'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Voice recording unavailable'), findsOneWidget);
+      expect(find.text('Voice recording'), findsNothing);
+      expect(find.byTooltip('Play audio'), findsNothing);
+    });
+
+    testWidgets('playback failure reports that the recording cannot play', (
+      tester,
+    ) async {
+      final platform = FakeAudioplayersPlatform();
+      installFakePlayers(platform);
+      final file = writeRecording('voice_broken.wav');
+      final gate = platform.sourceGates[file.path] = Completer<void>();
+      await tester.pumpWidget(
+        _harness(
+          ChatMessageWidget(
+            showUserAvatar: false,
+            message: ChatMessage(
+              id: 'user-corrupt-voice',
+              role: 'user',
+              conversationId: 'conversation-corrupt-voice',
+              parts: const [
+                VoiceRecordingPart(
+                  uri:
+                      'kelivo-file:///upload/voice_recordings/voice_broken.wav',
+                  durationMs: 1000,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byTooltip('Play audio'));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(Duration.zero);
+        platform.failPlayback(file.path, StateError('decode failed'));
+        await Future<void>.delayed(Duration.zero);
+        gate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      });
+      for (
+        var i = 0;
+        i < 50 && find.text("Couldn't play this audio").evaluate().isEmpty;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+
+      expect(find.text("Couldn't play this audio"), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('assistant messages never render a saved voice recording', (
+      tester,
+    ) async {
+      final file = writeRecording('voice_assistant.wav');
+      await tester.pumpWidget(
+        _harness(
+          ChatMessageWidget(
+            showUserAvatar: false,
+            message: ChatMessage(
+              id: 'assistant-voice',
+              role: 'assistant',
+              conversationId: 'conversation-assistant-voice',
+              parts: const [
+                TextPart('answer'),
+                VoiceRecordingPart(
+                  uri:
+                      'kelivo-file:///upload/voice_recordings/voice_assistant.wav',
+                  durationMs: 3000,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      expect(file.existsSync(), isTrue);
+      expect(
+        find.byKey(
+          const ValueKey('assistant-message-attachment:assistant-voice:1'),
+        ),
+        findsNothing,
+      );
+      expect(find.byType(AudioClipPlayer), findsNothing);
+      expect(find.text('Voice recording'), findsNothing);
+      expect(find.text('Voice recording unavailable'), findsNothing);
+      expect(find.byTooltip('Play audio'), findsNothing);
+    });
   });
 
   testWidgets('user attachment thumbs decode with cover and no upscaling', (

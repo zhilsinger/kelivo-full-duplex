@@ -9,6 +9,8 @@ import 'package:Kelivo/core/services/api/chat_api_service.dart';
 import 'package:Kelivo/core/services/network/provider_http_exception.dart';
 import 'package:Kelivo/features/home/services/chat_suggestion_service.dart';
 
+import '../../../support/provider_notice_fixtures.dart';
+
 void main() {
   group('ChatSuggestionService.generate', () {
     const modelId = 'suggestion-model';
@@ -214,6 +216,19 @@ void main() {
         );
       },
     );
+    test('HTTP-200 quota notice yields no suggestions', () async {
+      server.listen((request) async {
+        await request.drain<void>();
+        request.response.statusCode = HttpStatus.ok;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({'output_text': seanAiQuotaNoticeMarkdown}),
+        );
+        await request.response.close();
+      });
+
+      expect(await generate(config()), isEmpty);
+    });
   });
 
   group('ChatSuggestionService.parseSuggestions', () {
@@ -232,6 +247,29 @@ void main() {
           }),
         ),
         ['举个具体例子', 'Compare A and B', '如何验证这个结论？'],
+      );
+    });
+
+    test('drops provider quota notice items', () {
+      expect(
+        ChatSuggestionService.parseSuggestions(
+          jsonEncode({
+            'suggestions': [
+              seanAiQuotaNoticeHeader,
+              '正常问题',
+              'Normal follow-up',
+            ],
+          }),
+        ),
+        ['正常问题', 'Normal follow-up'],
+      );
+      expect(
+        ChatSuggestionService.parseSuggestions(
+          jsonEncode({
+            'suggestions': [seanAiQuotaNoticeMarkdown, '唯一有效建议'],
+          }),
+        ),
+        ['唯一有效建议'],
       );
     });
 

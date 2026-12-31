@@ -20,6 +20,7 @@ import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/services/asr/asr_audio_capture.dart';
 import 'package:Kelivo/core/services/asr/asr_service_options.dart';
 import 'package:Kelivo/core/services/asr/system_asr_service.dart';
+import 'package:Kelivo/core/services/voice/full_duplex_call_state.dart';
 import 'package:Kelivo/features/home/widgets/chat_input_bar.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 
@@ -92,6 +93,31 @@ void main() {
     await tester.pump();
 
     expect(find.byTooltip('Voice input'), findsNothing);
+  });
+
+  testWidgets('voice input does not start while a full-duplex call is live', (
+    tester,
+  ) async {
+    final settings = SettingsProvider(createBusinessTestPreferences());
+    await settings.loaded;
+    await settings.setAsrServices([SystemAsrOptions(id: 'call-system')]);
+    final backend = _FakeSystemBackend();
+    final asr = AsrProvider(systemService: SystemAsrService(backend: backend));
+    final controller = TextEditingController(text: 'draft');
+    addTearDown(asr.dispose);
+    addTearDown(controller.dispose);
+    addTearDown(() => fullDuplexCallActive.value = false);
+    fullDuplexCallActive.value = true;
+
+    await tester.pumpWidget(
+      harness(settings: settings, asr: asr, controller: controller),
+    );
+    await tester.tap(find.byTooltip('Voice input'));
+    await tester.pump();
+
+    expect(asr.isActive, isFalse);
+    expect(find.byTooltip('Stop and transcribe to input'), findsNothing);
+    expect(controller.text, 'draft');
   });
 
   testWidgets(
@@ -717,6 +743,408 @@ void _audioRecordingTests(
     expect(find.byTooltip('Stop and attach as audio'), findsNothing);
     await tester.tap(find.byTooltip('Discard recording'));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'save voice recordings attaches the captured WAV to a transcribed send',
+    (tester) async {
+      final settings = SettingsProvider(createBusinessTestPreferences());
+      await settings.loaded;
+      await settings.setSaveVoiceRecordings(true);
+      final option = SherpaOnnxAsrOptions(
+        id: 'local-test',
+        modelId: 'local-model',
+      );
+      await settings.setAsrServices(<AsrServiceOptions>[option]);
+      final capture = _FakeAudioCapture();
+      final asr = AsrProvider(
+        audioCaptureFactory: () => capture,
+        localModelInstalledChecker: (_) async => true,
+        localTranscriber: (_, pcm) async {
+          expect(pcm.length, 16000);
+          return 'hello voice';
+        },
+      );
+      await asr.refreshAvailability(option);
+      final controller = TextEditingController();
+      final media = ChatInputBarController();
+      final sent = <ChatInputData>[];
+      addTearDown(asr.dispose);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        harness(
+          settings: settings,
+          asr: asr,
+          controller: controller,
+          mediaController: media,
+          onSend: (input) async {
+            sent.add(input);
+            return ChatInputSubmissionResult.sent;
+          },
+        ),
+      );
+      await tester.tap(find.byTooltip('Voice input'));
+      await tester.pump();
+      capture.add(Uint8List(16000));
+      await tester.pump(const Duration(milliseconds: 65));
+      await tester.tap(find.byTooltip('Transcribe and send'));
+      for (var i = 0; sent.isEmpty && i < 100; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+
+      expect(sent, hasLength(1));
+      expect(sent.single.text, 'hello voice');
+      expect(sent.single.voiceRecordings, hasLength(1));
+      final recording = sent.single.voiceRecordings.single;
+      expect(recording.wav.length, 44 + 16000);
+      expect(recording.durationMs, greaterThan(0));
+      expect(recording.hasUsableAudio, isTrue);
+      // Pending clips stay in memory until the message is persisted.
+      expect(
+        Directory('${tempDir.path}/upload/voice_recordings').existsSync(),
+        isFalse,
+      );
+      expect(controller.text, isEmpty);
+      expect(media.snapshotInput('').voiceRecordings, isEmpty);
+    },
+  );
+
+  testWidgets('save voice recordings off passes no recording', (tester) async {
+    final settings = SettingsProvider(createBusinessTestPreferences());
+    await settings.loaded;
+    expect(settings.saveVoiceRecordings, isFalse);
+    final option = SherpaOnnxAsrOptions(
+      id: 'local-test',
+      modelId: 'local-model',
+    );
+    await settings.setAsrServices(<AsrServiceOptions>[option]);
+    final capture = _FakeAudioCapture();
+    final asr = AsrProvider(
+      audioCaptureFactory: () => capture,
+      localModelInstalledChecker: (_) async => true,
+      localTranscriber: (_, _) async => 'no clip',
+    );
+    await asr.refreshAvailability(option);
+    final controller = TextEditingController();
+    final sent = <ChatInputData>[];
+    addTearDown(asr.dispose);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      harness(
+        settings: settings,
+        asr: asr,
+        controller: controller,
+        onSend: (input) async {
+          sent.add(input);
+          return ChatInputSubmissionResult.sent;
+        },
+      ),
+    );
+    await tester.tap(find.byTooltip('Voice input'));
+    await tester.pump();
+    capture.add(Uint8List(16000));
+    await tester.pump(const Duration(milliseconds: 65));
+    await tester.tap(find.byTooltip('Transcribe and send'));
+    for (var i = 0; sent.isEmpty && i < 100; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+
+    expect(sent, hasLength(1));
+    expect(sent.single.text, 'no clip');
+    expect(sent.single.voiceRecordings, isEmpty);
+  });
+
+  testWidgets(
+    'stopped transcript keeps a pending recording for the manual send',
+    (tester) async {
+      final settings = SettingsProvider(createBusinessTestPreferences());
+      await settings.loaded;
+      await settings.setSaveVoiceRecordings(true);
+      final option = SherpaOnnxAsrOptions(
+        id: 'local-test',
+        modelId: 'local-model',
+      );
+      await settings.setAsrServices(<AsrServiceOptions>[option]);
+      final capture = _FakeAudioCapture();
+      final asr = AsrProvider(
+        audioCaptureFactory: () => capture,
+        localModelInstalledChecker: (_) async => true,
+        localTranscriber: (_, _) async => 'draft transcript',
+      );
+      await asr.refreshAvailability(option);
+      final controller = TextEditingController();
+      final media = ChatInputBarController();
+      final sent = <ChatInputData>[];
+      addTearDown(asr.dispose);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        harness(
+          settings: settings,
+          asr: asr,
+          controller: controller,
+          mediaController: media,
+          onSend: (input) async {
+            sent.add(input);
+            return ChatInputSubmissionResult.sent;
+          },
+        ),
+      );
+      await tester.tap(find.byTooltip('Voice input'));
+      await tester.pump();
+      capture.add(Uint8List(16000));
+      await tester.pump(const Duration(milliseconds: 65));
+      await tester.tap(find.byTooltip('Stop and transcribe to input'));
+      for (var i = 0; i < 100 && controller.text.isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(controller.text, 'draft transcript');
+      expect(media.snapshotInput('').voiceRecordings, hasLength(1));
+      // Flush the composer AnimatedSwitcher so only the live send button
+      // remains in the tree before tapping it.
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('send')));
+      for (var i = 0; sent.isEmpty && i < 100; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+
+      expect(sent, hasLength(1));
+      expect(sent.single.text, 'draft transcript');
+      expect(sent.single.voiceRecordings, hasLength(1));
+      expect(sent.single.voiceRecordings.single.wav.length, 44 + 16000);
+      expect(media.snapshotInput('').voiceRecordings, isEmpty);
+    },
+  );
+
+  testWidgets('a rejected send restores the pending recording', (tester) async {
+    final settings = SettingsProvider(createBusinessTestPreferences());
+    await settings.loaded;
+    await settings.setSaveVoiceRecordings(true);
+    final option = SherpaOnnxAsrOptions(
+      id: 'local-test',
+      modelId: 'local-model',
+    );
+    await settings.setAsrServices(<AsrServiceOptions>[option]);
+    final capture = _FakeAudioCapture();
+    final asr = AsrProvider(
+      audioCaptureFactory: () => capture,
+      localModelInstalledChecker: (_) async => true,
+      localTranscriber: (_, _) async => 'retry me',
+    );
+    await asr.refreshAvailability(option);
+    final controller = TextEditingController();
+    final media = ChatInputBarController();
+    final sent = <ChatInputData>[];
+    var accept = false;
+    addTearDown(asr.dispose);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      harness(
+        settings: settings,
+        asr: asr,
+        controller: controller,
+        mediaController: media,
+        onSend: (input) async {
+          sent.add(input);
+          return accept
+              ? ChatInputSubmissionResult.sent
+              : ChatInputSubmissionResult.rejected;
+        },
+      ),
+    );
+    await tester.tap(find.byTooltip('Voice input'));
+    await tester.pump();
+    capture.add(Uint8List(16000));
+    await tester.pump(const Duration(milliseconds: 65));
+    await tester.tap(find.byTooltip('Stop and transcribe to input'));
+    for (var i = 0; i < 100 && controller.text.isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    final pending = media.snapshotInput('').voiceRecordings;
+    expect(pending, hasLength(1));
+    // Flush the composer AnimatedSwitcher so only the live send button
+    // remains in the tree before tapping it.
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('send')));
+    await tester.pumpAndSettle();
+    expect(sent, hasLength(1));
+    expect(media.snapshotInput('').voiceRecordings, hasLength(1));
+    expect(controller.text, 'retry me');
+
+    accept = true;
+    await tester.tap(find.byKey(const ValueKey('send')));
+    await tester.pumpAndSettle();
+    expect(sent, hasLength(2));
+    expect(sent.last.voiceRecordings.single.wav.length, 44 + 16000);
+    expect(media.snapshotInput('').voiceRecordings, isEmpty);
+    expect(controller.text, isEmpty);
+  });
+
+  testWidgets('clearing the draft drops a pending recording', (tester) async {
+    final settings = SettingsProvider(createBusinessTestPreferences());
+    await settings.loaded;
+    await settings.setSaveVoiceRecordings(true);
+    final option = SherpaOnnxAsrOptions(
+      id: 'local-test',
+      modelId: 'local-model',
+    );
+    await settings.setAsrServices(<AsrServiceOptions>[option]);
+    final capture = _FakeAudioCapture();
+    final asr = AsrProvider(
+      audioCaptureFactory: () => capture,
+      localModelInstalledChecker: (_) async => true,
+      localTranscriber: (_, _) async => 'discard me',
+    );
+    await asr.refreshAvailability(option);
+    final controller = TextEditingController();
+    final media = ChatInputBarController();
+    addTearDown(asr.dispose);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      harness(
+        settings: settings,
+        asr: asr,
+        controller: controller,
+        mediaController: media,
+      ),
+    );
+    await tester.tap(find.byTooltip('Voice input'));
+    await tester.pump();
+    capture.add(Uint8List(16000));
+    await tester.pump(const Duration(milliseconds: 65));
+    await tester.tap(find.byTooltip('Stop and transcribe to input'));
+    for (var i = 0; i < 100 && controller.text.isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    expect(media.snapshotInput('').voiceRecordings, hasLength(1));
+
+    media.clearDraft();
+    await tester.pumpAndSettle();
+    expect(media.snapshotInput('').voiceRecordings, isEmpty);
+    expect(controller.text, isEmpty);
+  });
+
+  testWidgets('a finish abandoned mid-transcription drops its recording', (
+    tester,
+  ) async {
+    final settings = SettingsProvider(createBusinessTestPreferences());
+    await settings.loaded;
+    await settings.setSaveVoiceRecordings(true);
+    final option = SherpaOnnxAsrOptions(
+      id: 'local-test',
+      modelId: 'local-model',
+    );
+    await settings.setAsrServices(<AsrServiceOptions>[option]);
+    final capture = _FakeAudioCapture();
+    final transcription = Completer<String>();
+    final asr = AsrProvider(
+      audioCaptureFactory: () => capture,
+      localModelInstalledChecker: (_) async => true,
+      localTranscriber: (_, _) => transcription.future,
+    );
+    await asr.refreshAvailability(option);
+    final controller = TextEditingController();
+    final media = ChatInputBarController();
+    var sends = 0;
+    addTearDown(asr.dispose);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      harness(
+        settings: settings,
+        asr: asr,
+        controller: controller,
+        mediaController: media,
+        onSend: (_) async {
+          sends++;
+          return ChatInputSubmissionResult.sent;
+        },
+      ),
+    );
+    await tester.tap(find.byTooltip('Voice input'));
+    await tester.pump();
+    capture.add(Uint8List(16000));
+    await tester.pump(const Duration(milliseconds: 65));
+    await tester.tap(find.byTooltip('Transcribe and send'));
+    await tester.pump();
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    transcription.complete('late words');
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+
+    expect(sends, 0);
+    expect(controller.text, isEmpty);
+    expect(media.snapshotInput('').voiceRecordings, isEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('system recognition never keeps a recording', (tester) async {
+    final settings = SettingsProvider(createBusinessTestPreferences());
+    await settings.loaded;
+    await settings.setSaveVoiceRecordings(true);
+    await settings.setAsrServices(<AsrServiceOptions>[
+      SystemAsrOptions(id: 'system-test'),
+    ]);
+    final backend = _FakeSystemBackend();
+    final asr = AsrProvider(systemService: SystemAsrService(backend: backend));
+    final controller = TextEditingController();
+    final sent = <ChatInputData>[];
+    addTearDown(asr.dispose);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      harness(
+        settings: settings,
+        asr: asr,
+        controller: controller,
+        onSend: (input) async {
+          sent.add(input);
+          return ChatInputSubmissionResult.sent;
+        },
+      ),
+    );
+    await tester.tap(find.byTooltip('Voice input'));
+    await tester.pump();
+    backend.emitTranscript('system only', false);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Transcribe and send'));
+    await tester.pumpAndSettle();
+
+    expect(sent, hasLength(1));
+    // The fake system backend emits its final transcript from stop().
+    expect(sent.single.text, 'hello world');
+    expect(sent.single.voiceRecordings, isEmpty);
   });
 }
 

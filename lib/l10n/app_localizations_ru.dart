@@ -113,6 +113,10 @@ class AppLocalizationsRu extends AppLocalizations {
   String get settingsPageTts => 'TTS';
 
   @override
+  String get settingsPageVoiceServicesSubtitle =>
+      'Синтез речи, распознавание речи, полно­дуплексный звонок';
+
+  @override
   String get settingsPageMcp => 'MCP';
 
   @override
@@ -3478,6 +3482,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get chatInputBarHint => 'Введите сообщение для ИИ';
 
   @override
+  String get chatInputBarSendMessage => 'Отправить сообщение';
+
+  @override
   String get chatInputBarSelectModelTooltip => 'Выбрать модель';
 
   @override
@@ -3520,6 +3527,22 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get chatInputBarVoiceSavingAudio => 'Сохранение аудио…';
+
+  @override
+  String get voiceInputSettingsSectionTitle => 'Voice input';
+
+  @override
+  String get voiceRecordingSettingTitle => 'Save voice recordings';
+
+  @override
+  String get voiceRecordingSettingDescription =>
+      'Keep the audio of your transcribed voice input on this device, attached to the sent message, so you can replay it from the chat without asking the model again or spending tokens. Saved locally only; not available with system speech recognition.';
+
+  @override
+  String get voiceRecordingPlaybackLabel => 'Voice recording';
+
+  @override
+  String get voiceRecordingUnavailable => 'Voice recording unavailable';
 
   @override
   String get audioClipPlayTooltip => 'Воспроизвести аудио';
@@ -7773,6 +7796,10 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get temporaryChatEmptyMessage =>
       'Временные чаты не отображаются в истории и будут полностью удалены после выхода.';
+
+  @override
+  String get newChatEmptyStateHint =>
+      'Введите сообщение ниже или выберите быструю фразу, чтобы начать.';
 
   @override
   String get temporaryChatToggleTooltip => 'Переключить временный чат';

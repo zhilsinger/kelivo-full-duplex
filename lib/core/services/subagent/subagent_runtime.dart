@@ -1,4 +1,5 @@
 import 'package:crypto/crypto.dart';
+
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -29,6 +30,7 @@ ChatInputData joinSubagentInputs(ChatInputData earlier, ChatInputData later) =>
       text: [earlier.text, later.text].where((t) => t.isNotEmpty).join('\n\n'),
       documents: [...earlier.documents, ...later.documents],
       imagePaths: [...earlier.imagePaths, ...later.imagePaths],
+      voiceRecordings: [...earlier.voiceRecordings, ...later.voiceRecordings],
       quotes: [...earlier.quotes, ...later.quotes],
       uiContext: later.uiContext ?? earlier.uiContext,
     );

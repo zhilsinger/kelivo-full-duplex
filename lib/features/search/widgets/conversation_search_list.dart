@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../../core/database/message_search_index.dart';
 import '../../../core/models/assistant.dart';
 import '../../../core/models/conversation.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../core/providers/assistant_provider.dart';
 import '../../../icons/lucide_adapter.dart';
 import '../../../l10n/app_localizations.dart';
@@ -743,7 +744,15 @@ class _TopicContent extends StatelessWidget {
         Expanded(
           child: Text.rich(
             TextSpan(
-              children: _highlight(context, conversation.title, tokens, style),
+              children: _highlight(
+                context,
+                ConversationTitlePolicy.displayTitle(
+                  conversation.title,
+                  AppLocalizations.of(context)!.titleForLocale,
+                ),
+                tokens,
+                style,
+              ),
             ),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -828,7 +837,10 @@ class _GroupContent extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                group.conversation.title,
+                ConversationTitlePolicy.displayTitle(
+                  group.conversation.title,
+                  AppLocalizations.of(context)!.titleForLocale,
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(

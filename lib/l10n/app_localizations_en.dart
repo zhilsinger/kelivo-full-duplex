@@ -111,6 +111,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsPageTts => 'TTS';
 
   @override
+  String get settingsPageVoiceServicesSubtitle =>
+      'TTS, speech recognition, full-duplex call';
+
+  @override
   String get settingsPageMcp => 'MCP';
 
   @override
@@ -3431,6 +3435,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatInputBarHint => 'Type a message for AI';
 
   @override
+  String get chatInputBarSendMessage => 'Send message';
+
+  @override
   String get chatInputBarSelectModelTooltip => 'Select Model';
 
   @override
@@ -3471,6 +3478,22 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatInputBarVoiceSavingAudio => 'Saving audio…';
+
+  @override
+  String get voiceInputSettingsSectionTitle => 'Voice input';
+
+  @override
+  String get voiceRecordingSettingTitle => 'Save voice recordings';
+
+  @override
+  String get voiceRecordingSettingDescription =>
+      'Keep the audio of your transcribed voice input on this device, attached to the sent message, so you can replay it from the chat without asking the model again or spending tokens. Saved locally only; not available with system speech recognition.';
+
+  @override
+  String get voiceRecordingPlaybackLabel => 'Voice recording';
+
+  @override
+  String get voiceRecordingUnavailable => 'Voice recording unavailable';
 
   @override
   String get audioClipPlayTooltip => 'Play audio';
@@ -7657,6 +7680,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get temporaryChatEmptyMessage =>
       'Temporary chats do not appear in history and will be deleted completely after you leave.';
+
+  @override
+  String get newChatEmptyStateHint =>
+      'Type a message below, or pick a quick phrase to get started.';
 
   @override
   String get temporaryChatToggleTooltip => 'Toggle temporary chat';

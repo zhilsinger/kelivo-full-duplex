@@ -96,9 +96,14 @@ the `default` voice is selected.
 - `PhononTtsEngine` (in `com.psyche.kelivo.phonon`) owns:
   - model extraction + single-flight loading on one worker thread;
   - `PhononTTS.speak(text) { floats -> ... }` streaming on that worker;
-  - `PhononResampler`: stateful 9-tap Hann-windowed sinc resampler with cutoff
-    `min(1, targetRate/24000)`, converting 24 kHz float chunks to little-endian
-    PCM16 at the session rate (typically 16 kHz; ASR providers may use 24 kHz);
+  - `PhononResampler`: stateful **49-tap Kaiser-windowed sinc** (beta 7.0,
+    cutoff `0.93 * min(1, targetRate/24000)`, 128-phase precomputed polyphase
+    table, per-phase unit DC gain) converting 24 kHz float chunks to
+    little-endian PCM16 at the session rate (typically 16 kHz; ASR providers
+    may use 24 kHz). Equal-rate sessions are a zero-latency direct PCM16
+    passthrough. `PhononConfig` holds the shared constants (rates, voice,
+    `OUTPUT_GAIN = 1.5`, `LIMITER_KNEE = 0.9`, resampler taps/beta/cutoff/
+    phases) and the engine reports them in `status()`;
   - cancellation via a monotonic generation counter — the Phonon callback
     returns `false` on the next chunk, which stops generation (same mechanism
     verified on the host above);
@@ -122,10 +127,81 @@ the `default` voice is selected.
   - playback completion tracking: an estimated playback timeline
     (`_queuedUntil`, extended per enqueued PCM16 byte using the session's real
     playback sample rate) is drained after the speech queue empties, plus a
-    configurable `playbackTailGuard` (default 100 ms) to cover the native
-    AudioTrack buffer, before listening resumes;
+    configurable `playbackTailGuard` (default **200 ms**) to cover the native
+    jitter prebuffer (up to 120 ms before the first frame plays) plus the
+    AudioTrack write-ahead, before listening resumes;
   - barge-in/hangup preserve epoch cancellation, `adapter.cancel()`,
     `_stopSpeech()`, and `bridge.clearPlayback()`.
+
+## Audio quality fixes (2026-12-30)
+
+Owner report: full-duplex assistant speech sounded rough/hard to understand.
+Root causes found in the bridge (Phonon model output itself measured clean:
+peak 0.518-0.58 FS, RMS -22.5 dBFS, 0 clipped samples, DC ~0, speech-band
+energy intact):
+
+1. **Weak resampler** — 9-tap Hann sinc with cutoff `target/source` (= 8 kHz
+   at 24k->16k) drooped inside the speech band and barely rejected aliases
+   (measured steady-state response: -0.25 dB @ 4 kHz, -0.83 @ 5 kHz,
+   -1.89 @ 6 kHz, -3.57 @ 7 kHz, -6.0 @ 8 kHz, only -9.4 @ 9 kHz, -14.1 @
+   10 kHz, -20.7 @ 11 kHz). Replaced by 49-tap Kaiser (beta 7.0) with cutoff
+   factor 0.93 and per-phase DC normalization: 0 dB to 6 kHz, -1.4 dB @ 7 kHz,
+   -21.1 dB @ 8 kHz, -73 dB @ 9 kHz, -88 dB @ 10 kHz, -83 dB @ 11 kHz.
+2. **Low output level** — Phonon's default level peaks around 0.58 FS / RMS
+   -22.5 dBFS. Fixed `OUTPUT_GAIN = 1.5` (peaks ~0.87 FS) with a smooth tanh
+   soft limiter above 0.9 FS; louder takes cannot hard-clip.
+3. **No playback jitter buffer / uneven writes** — `AudioEngine` polled a
+   `ConcurrentLinkedQueue` every 5 ms and wrote whole variable-size chunks
+   (Phonon chunks are 80 ms first, then 80 ms-1.28 s). The AudioTrack was
+   started empty (`play()` in `start()`), so the first 80 ms chunk could start
+   starved. New pure-Kotlin `PlaybackBuffer` (in the
+   `flutter_auto_echo_cancellation_websocket` plugin) adds:
+   - prebuffer gate: 120 ms target, or 80 ms timeout after first bytes arrive
+     so slow synthesis does not stall the reply;
+   - fixed 20 ms frame reads (640 B at 16 kHz) and a blocking write-all loop
+     (`WRITE_BLOCKING`) in `AudioEngine`, no 5 ms polling;
+   - odd-byte carry for PCM16 alignment; dynamic ring growth (handles 1+ s
+     chunks); partial-tail emission after the starvation grace;
+   - condition-variable waits, idle detection + prebuffer re-arm;
+   - `AudioTrack` started only when the first prebuffered frame is ready;
+   - AudioTrack buffer set to `max(2 * minBufferSize, 250 ms)` (8 kB at 16 kHz).
+4. **No AudioTrack flush on clear** — `clearPlaybackBuffer()` only cleared the
+   Java queue, so queued audio kept playing after barge-in. The buffer now
+   increments a flush epoch on `clear` (and on speaker mute, which also drops
+   enqueues); the playback thread wakes, pauses and flushes the AudioTrack
+   before accepting new-epoch audio.
+5. **Tight playback tail guard** — streaming completion tracking under-guessed
+   the prebuffer hold; default `playbackTailGuard` raised 100 ms -> 200 ms so
+   the last words are not cut off when listening resumes.
+6. **`getAudioInfo()` diagnostics** — now reports prebuffer/frame/track buffer
+   configuration plus `playbackBufferedBytes`, `playbackEnqueuedBytes`,
+   `playbackDeliveredBytes`, `playbackFrames`, `playbackUnderruns`,
+   `playbackIdleEvents`, `playbackFlushes`, `playbackPlayCalls`,
+   `playbackWriteErrors`, `playbackDroppedBytes`, `playbackFlushEpoch`.
+
+AEC compatibility: output stays `USAGE_VOICE_COMMUNICATION` /
+`CONTENT_TYPE_SPEECH` on the same session ID as the `VOICE_COMMUNICATION`
+`AudioRecord`. Platform AEC does not cancel app playback routed as media, so
+switching to `USAGE_MEDIA` was rejected. System TTS defaults were verified not
+to be the bug (the read-aloud sliders at 44% rate / 33% pitch are the normal
+0.5 / 1.0 defaults; system read-aloud is 24 kHz media outside the call AEC
+session).
+
+Fallback/provider tradeoff: Phonon streaming stays the default voice-mode TTS
+because it is the only path that produces PCM inside the AEC playback session
+while overlapping sentence N+1 synthesis with N playback. A system/network TTS
+provider plays outside the session (self-barge-in/echo risk) unless its output
+is routed through `synthesizeToFile` -> resample -> bridge, which is deferred.
+The existing provider fallback is unchanged for missing library/model or
+pre-audio synthesis failure.
+
+Tests: `PhononResamplerTest` (passband 1-6 kHz flatness, 7 kHz transition,
+>60 dB stopband at 9-11 kHz, DC/gain, soft limiter, unity passthrough, chunk
+independence, 48k->16k), `PhononConfigTest`, `PlaybackBufferTest` (prebuffer
+threshold + timeout, fixed frames/partial tail/idle, odd byte carry, clear/
+flush epoch, close wake, re-arm, large chunk growth, streaming underrun-free)
+and Dart `phonon_streaming_tts_test.dart` (status quality config, tail guard
+default, adapter precedence, existing streaming/fallback tests).
 
 ## Size and licensing notes
 

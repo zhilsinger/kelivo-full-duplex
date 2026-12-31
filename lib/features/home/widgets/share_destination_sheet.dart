@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/models/conversation.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../icons/lucide_adapter.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/widgets/form_sheet.dart';
@@ -39,7 +40,11 @@ class _ShareDestinationSheetState extends State<ShareDestinationSheet> {
     final cs = Theme.of(context).colorScheme;
     final query = _search.text.trim().toLowerCase();
     final items = widget.conversations
-        .where((c) => c.title.toLowerCase().contains(query))
+        .where(
+          (c) => (ConversationTitlePolicy.sanitize(c.title) ?? '')
+              .toLowerCase()
+              .contains(query),
+        )
         .toList();
     Widget row(String id, String title, IconData icon, {String? subtitle}) =>
         IosCardPress(
@@ -117,7 +122,10 @@ class _ShareDestinationSheetState extends State<ShareDestinationSheet> {
                 final item = items[index];
                 return row(
                   item.id,
-                  item.title,
+                  ConversationTitlePolicy.displayTitle(
+                    item.title,
+                    l10n.titleForLocale,
+                  ),
                   Lucide.MessageCircle,
                   subtitle: MaterialLocalizations.of(
                     context,

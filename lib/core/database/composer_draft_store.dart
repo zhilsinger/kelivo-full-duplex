@@ -1,5 +1,6 @@
 import '../../utils/upload_dedupe.dart';
 import '../../features/intelligent_ui/models/ui_context_attachment.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -254,6 +255,57 @@ class ComposerDraftStore extends ChangeNotifier {
   void updateSeed(Conversation conversation) {
     if (!isNewEntry(conversation.id)) return;
     registerNewEntry(conversation);
+  }
+
+  /// Whether a new-entry seed already persisted a real model turn. Preset-only
+  /// entries (no model/provider) and empty drafts remain reusable.
+  Future<bool> hasPersistedTurn(String conversationId) async {
+    final row =
+        await (_db.select(_db.messageRows)
+              ..where(
+                (row) =>
+                    row.conversationId.equals(conversationId) &
+                    (row.modelId.isNotNull() | row.providerId.isNotNull()),
+              )
+              ..limit(1))
+            .getSingleOrNull();
+    return row != null;
+  }
+
+  /// Drops [conversationId] from its assistant's reusable new-entry slot after
+  /// the message transaction has already removed the durable seed row.
+  ///
+  /// The conversation's own draft text and attachments stay attached to it.
+  void forgetNewEntry(String conversationId) {
+    final hadEntry = _entries.values.any((entry) => entry.id == conversationId);
+    if (!hadEntry) return;
+    _entries.removeWhere((_, entry) => entry.id == conversationId);
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Durably retires a stale new-entry seed that already persisted a real
+  /// model turn (for example one written by an earlier build before sends
+  /// retired the seed). Its draft stays with the conversation.
+  Future<void> retireNewEntry(String conversationId) {
+    forgetNewEntry(conversationId);
+    if (_disposed) return Future.value();
+    return _serialize(() async {
+      await _writeTransaction(() async {
+        await _db.customStatement(
+          'DELETE FROM extension_entity_rows WHERE kind = ? AND owner_id = ?',
+          [entryKind, conversationId],
+        );
+      });
+    });
+  }
+
+  /// Deletes the durable new-entry seed inside the transaction that persists
+  /// a real user turn which did not go through [consumeInTransaction].
+  Future<void> retireNewEntryInTransaction(String conversationId) async {
+    await _db.customStatement(
+      'DELETE FROM extension_entity_rows WHERE kind = ? AND owner_id = ?',
+      [entryKind, conversationId],
+    );
   }
 
   /// Permission changes must be durable before a caller releases tools. Keep
@@ -791,6 +843,7 @@ class ComposerDraftStore extends ChangeNotifier {
             mime: doc.mime,
           ),
       ],
+      voiceRecordings: input.voiceRecordings,
       uiContext: input.uiContext,
       draftSubmission: submission,
     );

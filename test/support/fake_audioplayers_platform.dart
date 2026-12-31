@@ -9,6 +9,7 @@ import 'package:audioplayers_platform_interface/audioplayers_platform_interface.
 /// be pushed to the player of one source.
 class FakeAudioplayersPlatform extends AudioplayersPlatformInterface {
   final List<String> calls = <String>[];
+  final Map<String, AudioContext> audioContexts = {};
   final Map<String, StreamController<AudioEvent>> _events = {};
   final Map<String, String> _sourceOf = {};
 
@@ -127,7 +128,9 @@ class FakeAudioplayersPlatform extends AudioplayersPlatformInterface {
   Future<void> setAudioContext(
     String playerId,
     AudioContext audioContext,
-  ) async {}
+  ) async {
+    audioContexts[playerId] = audioContext;
+  }
 
   @override
   Future<void> setPlayerMode(String playerId, PlayerMode playerMode) async {}

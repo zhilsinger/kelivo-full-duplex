@@ -7,6 +7,7 @@ import '../../../core/services/tts/network_tts.dart';
 import '../../../icons/lucide_adapter.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_font_weights.dart';
+
 import 'package:Kelivo/shared/widgets/section_card.dart';
 import 'package:Kelivo/theme/app_semantic_colors.dart';
 
@@ -108,7 +109,7 @@ class VoiceServiceSectionHeader extends StatelessWidget {
       ],
     );
 
-    if (desktop) return SizedBox(height: 36, child: content);
+    if (desktop) return SizedBox(height: 48, child: content);
     return Padding(
       padding: EdgeInsets.fromLTRB(12, first ? 6 : 18, 6, 6),
       child: content,
@@ -160,16 +161,22 @@ class _VoiceServiceHeaderIconButtonState
               Haptics.light();
               widget.onTap();
             },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 130),
-              width: 28,
-              height: 28,
-              decoration: BoxDecoration(
-                color: cs.onSurface.withValues(alpha: alpha),
-                borderRadius: BorderRadius.circular(8),
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Center(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 130),
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: cs.onSurface.withValues(alpha: alpha),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(widget.icon, size: 18, color: cs.onSurface),
+                ),
               ),
-              alignment: Alignment.center,
-              child: Icon(widget.icon, size: 18, color: cs.onSurface),
             ),
           ),
         ),
@@ -240,12 +247,15 @@ class _VoiceServicePageIconButtonState
             Haptics.light();
             widget.onTap();
           },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-            child: Icon(
-              widget.icon,
-              size: widget.size,
-              color: color.withValues(alpha: _pressed ? 0.7 : 1),
+          child: SizedBox(
+            width: 48,
+            height: 48,
+            child: Center(
+              child: Icon(
+                widget.icon,
+                size: widget.size,
+                color: color.withValues(alpha: _pressed ? 0.7 : 1),
+              ),
             ),
           ),
         ),
@@ -371,19 +381,25 @@ class _VoiceServiceSmallIconButtonState
                     widget.onTap();
                   }
                 : null,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 130),
-              width: 28,
-              height: 28,
-              decoration: BoxDecoration(
-                color: background,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              alignment: Alignment.center,
-              child: Icon(
-                widget.icon,
-                size: 18,
-                color: base.withValues(alpha: widget.enabled ? 0.9 : 0.3),
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Center(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 130),
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: background,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    widget.icon,
+                    size: 18,
+                    color: base.withValues(alpha: widget.enabled ? 0.9 : 0.3),
+                  ),
+                ),
               ),
             ),
           ),

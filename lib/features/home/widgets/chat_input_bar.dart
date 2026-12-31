@@ -14,34 +14,50 @@ import '../../chat/utils/image_edit_renderer.dart';
 import '../../chat/controllers/quote_editing_controller.dart';
 import '../../intelligent_ui/models/ui_context_attachment.dart';
 import '../../intelligent_ui/host/ui_composer_context_chip.dart';
+
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+
 import '../../../theme/app_semantic_colors.dart';
+
 import 'package:Kelivo/features/chat/widgets/tool_permission_widgets.dart';
+
 import '../services/composer_clipboard.dart';
+
 import 'package:Kelivo/shared/text_input/message_editing_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 import 'package:flutter/rendering.dart';
+
 import '../../../core/services/incoming_share_service.dart';
 import 'composer_attachment_card.dart';
+
 import 'dart:collection';
 import 'dart:ui' as ui;
 import 'dart:math' as math;
+
 import '../../../theme/design_tokens.dart';
 import '../../../icons/lucide_adapter.dart';
 import '../../../icons/reasoning_icons.dart';
+
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
+
 import '../../../l10n/app_localizations.dart';
+
 import 'package:image_picker/image_picker.dart';
+
 import '../../../utils/file_import_helper.dart';
 import '../../../utils/image_compressor.dart';
 import '../../../utils/upload_dedupe.dart';
+
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+
 import '../../../shared/responsive/breakpoints.dart';
+
 import 'dart:async';
 import 'dart:io';
+
 import '../../../core/models/chat_input_data.dart';
 import '../../../core/models/quote_ref.dart';
 import '../../../core/models/model_spec.dart';
@@ -56,6 +72,7 @@ import '../../../core/services/search/search_service.dart';
 import '../../../core/services/api/builtin_tools.dart';
 import '../../../core/services/api/native_input_attachments.dart';
 import '../../../core/services/asr/asr_service_options.dart';
+import '../../../core/services/voice/full_duplex_call_state.dart';
 import '../../../core/utils/multimodal_input_utils.dart';
 import '../../../utils/brand_assets.dart';
 import '../../../utils/sandbox_path_resolver.dart';
@@ -64,8 +81,10 @@ import '../../../shared/widgets/ios_tactile.dart';
 import '../../../shared/widgets/snackbar.dart';
 import '../../../utils/app_directories.dart';
 import '../../../utils/platform_utils.dart';
+
 import 'package:super_clipboard/super_clipboard.dart';
 import 'package:re_editor/re_editor.dart' show CodeEditorTapRegion;
+
 import '../../../desktop/desktop_context_menu.dart';
 import '../../../shared/widgets/context_usage_ring.dart';
 import '../../../shared/widgets/long_message_editor.dart';
@@ -73,7 +92,9 @@ import '../../../shared/widgets/app_text_selection_toolbar.dart';
 import '../services/context_usage_service.dart';
 import '../services/composer_document_route.dart';
 import '../../../core/services/chat/document_text_extractor.dart';
+
 import 'package:Kelivo/theme/app_font_weights.dart';
+
 import '../../../core/models/composer_draft.dart';
 import '../../../core/database/composer_draft_store.dart';
 
@@ -1010,6 +1031,9 @@ class _ChatInputBarState extends State<ChatInputBar>
   Future<void> _textPasteWriteTail = Future<void>.value();
   final List<DocumentAttachment> _docs =
       <DocumentAttachment>[]; // files to upload
+  // Captured voice input kept in memory until the next user message is saved.
+  final List<PendingVoiceRecording> _pendingVoiceRecordings =
+      <PendingVoiceRecording>[];
   final _documentChecks = <String, _DocumentCheck>{};
   bool _checkingDocuments = false;
   final Map<LogicalKeyboardKey, Timer?> _repeatTimers = {};
@@ -1064,7 +1088,10 @@ class _ChatInputBarState extends State<ChatInputBar>
     return Color.alphaBlend(overlayTint, base).withValues(alpha: targetOpacity);
   }
 
-  bool get _hasDraftMedia => _images.isNotEmpty || _docs.isNotEmpty;
+  bool get _hasDraftMedia =>
+      _images.isNotEmpty ||
+      _docs.isNotEmpty ||
+      _pendingVoiceRecordings.isNotEmpty;
   bool get _hasUnreadyImages =>
       _images.any((image) => image.changingQuality) ||
       _processingImageIds.isNotEmpty ||
@@ -1483,6 +1510,9 @@ class _ChatInputBarState extends State<ChatInputBar>
       _docs
         ..clear()
         ..addAll(input.documents);
+      _pendingVoiceRecordings
+        ..clear()
+        ..addAll(input.voiceRecordings);
       _syncDocumentChecks(reset: true);
     });
   }
@@ -1497,6 +1527,7 @@ class _ChatInputBarState extends State<ChatInputBar>
             image.path,
       ],
       documents: List<DocumentAttachment>.of(_docs),
+      voiceRecordings: List<PendingVoiceRecording>.of(_pendingVoiceRecordings),
       uiContext: _uiContext,
       quotes: _controller is QuoteEditingController
           ? (_controller as QuoteEditingController).quotes
@@ -1580,6 +1611,7 @@ class _ChatInputBarState extends State<ChatInputBar>
       _uiContext = input.uiContext;
       if (resetHistory) {
         _abandonVoiceSession();
+        _pendingVoiceRecordings.clear();
         _pendingImagePasteIds.clear();
         _pendingTextPasteIds.clear();
       }
@@ -1646,6 +1678,7 @@ class _ChatInputBarState extends State<ChatInputBar>
       _discardImageState(_images.map((image) => image.id));
       _images.clear();
       _docs.clear();
+      _pendingVoiceRecordings.clear();
       _documentChecks.clear();
     });
     unawaited(_releaseReplacedImageFiles(target, retired));
@@ -1780,6 +1813,7 @@ class _ChatInputBarState extends State<ChatInputBar>
       _submitSerial++;
       _isSubmitting = false;
       _draftReplacementRevision++;
+      _pendingVoiceRecordings.clear();
       _abandonVoiceSession();
     }
     if (!identical(oldWidget.asrProvider, widget.asrProvider)) {
@@ -1963,6 +1997,9 @@ class _ChatInputBarState extends State<ChatInputBar>
     if (_composerLocked ||
         widget.loading ||
         _ownsVoiceSession ||
+        // A live full-duplex call owns the microphone/AEC session; recording
+        // a clip here would capture the call stream or contend for AudioRecord.
+        fullDuplexCallActive.value ||
         asr == null ||
         asr.isActive ||
         (recognizer == null && !canSaveAudio)) {
@@ -2127,15 +2164,28 @@ class _ChatInputBarState extends State<ChatInputBar>
     setState(() {});
 
     try {
-      final transcript = await asr.finish();
+      final keepAudio = context.read<SettingsProvider>().saveVoiceRecordings;
+      final result = keepAudio
+          ? await asr.finishDetailed(keepAudio: true)
+          : AsrFinishResult(transcript: await asr.finish());
+      // Cancelled/abandoned while finishing: drop the clip, write nothing.
       if (superseded()) return;
+      final transcript = result.transcript;
       _applyVoiceTranscript(transcript);
       final detectedSpeech = transcript.trim().isNotEmpty;
+      final wav = result.wav;
+      final recording = detectedSpeech && wav != null
+          ? PendingVoiceRecording(wav: wav, durationMs: result.durationMs ?? 0)
+          : null;
       _voiceBaseValue = null;
       _ownsVoiceSession = false;
       _finishingVoice = false;
       _voiceLevels.clear();
-      setState(() {});
+      setState(() {
+        if (recording != null && recording.hasUsableAudio) {
+          _pendingVoiceRecordings.add(recording);
+        }
+      });
       _ensureCaretVisible();
       if (!detectedSpeech) {
         _reportNoSpeech();
@@ -2440,6 +2490,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     if (text.isEmpty &&
         _images.isEmpty &&
         _docs.isEmpty &&
+        _pendingVoiceRecordings.isEmpty &&
         _uiContext == null) {
       return;
     }
@@ -2448,6 +2499,9 @@ class _ChatInputBarState extends State<ChatInputBar>
     final submittedImages = List<_DraftImage>.of(_images);
     final submittedImageIds = submittedImages.map((image) => image.id).toSet();
     final submittedDocuments = List<DocumentAttachment>.of(_docs);
+    final submittedVoiceRecordings = List<PendingVoiceRecording>.of(
+      _pendingVoiceRecordings,
+    );
     final submittedDraft = _snapshotDraft(submittedText);
     final submittedDraftRevision = _draftReplacementRevision;
     final submitSerial = ++_submitSerial;
@@ -2481,6 +2535,11 @@ class _ChatInputBarState extends State<ChatInputBar>
       for (final document in submittedDocuments) {
         _docs.remove(document);
       }
+      _pendingVoiceRecordings.removeWhere(
+        (recording) => submittedVoiceRecordings.any(
+          (submitted) => identical(submitted, recording),
+        ),
+      );
       _syncDocumentChecks();
     });
 
@@ -2502,6 +2561,7 @@ class _ChatInputBarState extends State<ChatInputBar>
           submittedValue,
           submittedImages,
           submittedDocuments,
+          submittedVoiceRecordings,
           submittedDraft.uiContext,
         ),
       );
@@ -2521,6 +2581,7 @@ class _ChatInputBarState extends State<ChatInputBar>
                 text: text,
                 imagePaths: submittedImages.map((image) => image.path).toList(),
                 documents: List<DocumentAttachment>.of(submittedDocuments),
+                voiceRecordings: submittedVoiceRecordings,
                 draftSubmission: draftSubmission,
                 uiContext: submittedDraft.uiContext,
                 quotes: submittedDraft.quotes,
@@ -2591,6 +2652,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     TextEditingValue submittedValue,
     List<_DraftImage> submittedImages,
     List<DocumentAttachment> submittedDocuments,
+    List<PendingVoiceRecording> submittedVoiceRecordings,
     UiContextAttachment? submittedUiContext,
   ) {
     _uiContext = submittedUiContext;
@@ -2603,6 +2665,14 @@ class _ChatInputBarState extends State<ChatInputBar>
     _docs.insertAll(
       0,
       submittedDocuments.where((document) => !_docs.contains(document)),
+    );
+    _pendingVoiceRecordings.insertAll(
+      0,
+      submittedVoiceRecordings.where(
+        (recording) => !_pendingVoiceRecordings.any(
+          (existing) => identical(existing, recording),
+        ),
+      ),
     );
     _syncDocumentChecks();
   }
@@ -3440,10 +3510,10 @@ class _ChatInputBarState extends State<ChatInputBar>
   // Build a responsive left action bar that hides overflowing actions
   // into an anchored "+" menu using DesktopContextMenu style.
   Widget _buildResponsiveLeftActions(BuildContext context) {
-    const double spacing = 8;
-    const double normalButtonW = 32; // 20 + padding(6*2)
-    const double modelButtonW = 30; // 28 + padding(1*2)
-    const double plusButtonW = 32;
+    const double spacing = _composerActionGap;
+    const double normalButtonW = 48; // 48dp touch target
+    const double modelButtonW = 48; // 48dp touch target
+    const double plusButtonW = 48; // 48dp touch target
 
     final l10n = AppLocalizations.of(context)!;
     VoidCallback? lockTap(VoidCallback? callback) {
@@ -4780,7 +4850,7 @@ class _ChatInputBarState extends State<ChatInputBar>
                       hintFadeDuration: Duration.zero,
                       hintStyle: TextStyle(
                         color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.45,
+                          alpha: _composerHintOpacity,
                         ),
                       ),
                       border: InputBorder.none,
@@ -4846,7 +4916,7 @@ class _ChatInputBarState extends State<ChatInputBar>
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: _composerActionGap),
         ],
         if (showContextUsage)
           _ContextUsageInputControl(onTap: widget.onOpenContextUsage),
@@ -4858,7 +4928,7 @@ class _ChatInputBarState extends State<ChatInputBar>
                 ? null
                 : widget.onOpenFullDuplexVoice,
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: _composerActionGap),
         ],
         if (showVoiceInput || widget.onConfigureVoice != null) ...[
           _CompactIconButton(
@@ -4872,7 +4942,7 @@ class _ChatInputBarState extends State<ChatInputBar>
                 ? () => unawaited(_startVoiceInput())
                 : widget.onConfigureVoice,
           ),
-          SizedBox(width: widget.subagentReply ? 4 : 8),
+          const SizedBox(width: _composerActionGap),
         ],
         _CompactSendButton(
           enabled: hasInput && !_composerLocked && !_hasUnreadyAttachments,
@@ -5482,8 +5552,17 @@ String? _reasoningCompactLabel(
   return reasoningLevelCompactLabel(l10n, request.level);
 }
 
+/// Opacity for the composer hint text. 0.65 on the measured light
+/// composer surface reaches ~5.2:1 contrast (WCAG AA needs 4.5:1),
+/// while staying clearly subordinate to entered text.
+const double _composerHintOpacity = 0.65;
+
+/// Horizontal gap between compact composer action buttons. Kept tight so
+/// 48dp touch targets still fit the narrowest phone layout.
+const double _composerActionGap = 2;
+
 double _reasoningButtonWidth(String label) {
-  return (32.0 + label.length * 7.0).clamp(48.0, 76.0);
+  return (48.0 + label.length * 7.0).clamp(48.0, 92.0);
 }
 
 class _CompactIconButton extends StatelessWidget {
@@ -5534,6 +5613,9 @@ class _CompactIconButton extends StatelessWidget {
     final button = IosIconButton(
       size: isModelChild ? childSize : 20,
       padding: EdgeInsets.all(padding),
+      minSize: 48,
+      visualSize: badge != null ? null : (isModelChild ? 30 : 32),
+      semanticLabel: tooltip,
       onTap: onTap,
       // Disable long press on desktop platforms
       onLongPress: isDesktop ? null : onLongPress,
@@ -5578,6 +5660,7 @@ class _CompactIconButton extends StatelessWidget {
 
     return Tooltip(
       message: tooltip!,
+      excludeFromSemantics: true,
       waitDuration: const Duration(milliseconds: 350),
       child: Semantics(tooltip: tooltip!, child: button),
     );
@@ -5625,6 +5708,7 @@ class _CompactSendButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final cs = Theme.of(context).colorScheme;
     final bg = (enabled || loading)
         ? color
@@ -5632,40 +5716,61 @@ class _CompactSendButton extends StatelessWidget {
     final fg = (enabled || loading)
         ? cs.onPrimary
         : cs.onSurface.withValues(alpha: 0.38);
+    final semanticLabel =
+        tooltip ??
+        (loading
+            ? l10n.chatMessageWidgetStopTooltip
+            : l10n.chatInputBarSendMessage);
 
-    final button = Material(
-      color: bg,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        splashFactory: NoSplash.splashFactory,
-        onTap: loading ? onStop : (enabled ? onSend : null),
-        child: Padding(
-          padding: const EdgeInsets.all(7),
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            transitionBuilder: (child, anim) => ScaleTransition(
-              scale: anim,
-              child: FadeTransition(opacity: anim, child: child),
+    final button = Semantics(
+      button: true,
+      enabled: enabled || loading,
+      label: semanticLabel,
+      child: SizedBox(
+        width: 48,
+        height: 48,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          splashFactory: NoSplash.splashFactory,
+          onTap: loading ? onStop : (enabled ? onSend : null),
+          child: Center(
+            child: Material(
+              color: bg,
+              shape: const CircleBorder(),
+              child: Padding(
+                padding: const EdgeInsets.all(7),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  transitionBuilder: (child, anim) => ScaleTransition(
+                    scale: anim,
+                    child: FadeTransition(opacity: anim, child: child),
+                  ),
+                  child: loading
+                      ? SvgPicture.asset(
+                          key: const ValueKey('stop'),
+                          'assets/icons/stop.svg',
+                          width: 18,
+                          height: 18,
+                          colorFilter: ColorFilter.mode(fg, BlendMode.srcIn),
+                        )
+                      : Icon(
+                          icon,
+                          key: const ValueKey('send'),
+                          size: 18,
+                          color: fg,
+                        ),
+                ),
+              ),
             ),
-            child: loading
-                ? SvgPicture.asset(
-                    key: const ValueKey('stop'),
-                    'assets/icons/stop.svg',
-                    width: 18,
-                    height: 18,
-                    colorFilter: ColorFilter.mode(fg, BlendMode.srcIn),
-                  )
-                : Icon(icon, key: const ValueKey('send'), size: 18, color: fg),
           ),
         ),
       ),
     );
-    if (tooltip == null) return button;
     return Tooltip(
-      message: tooltip!,
+      message: semanticLabel,
+      excludeFromSemantics: true,
       waitDuration: const Duration(milliseconds: 350),
-      child: Semantics(tooltip: tooltip!, child: button),
+      child: button,
     );
   }
 }

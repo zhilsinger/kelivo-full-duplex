@@ -271,6 +271,7 @@ flutter:
     - assets/skills/visualize/references/
     - assets/model_catalog/models_dev.json
     - assets/models/duplexturn/
+    - assets/avatars/
   #   - images/a_dot_ham.jpeg
 
   # An image asset can refer to one or more resolution-specific "variants", see

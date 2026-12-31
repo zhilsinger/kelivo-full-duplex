@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, TargetPlatform;
 import 'package:provider/provider.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+
 import 'dart:ui' as ui;
 
 import '../../../l10n/app_localizations.dart';
@@ -21,6 +22,7 @@ import '../../chat/widgets/frosted/chat_frosted_backdrop.dart';
 import '../../chat/widgets/chat_assistant_background.dart';
 import '../widgets/assistant_avatar.dart';
 import '../widgets/assistant_entry_actions.dart';
+
 import 'package:Kelivo/theme/app_font_weights.dart';
 
 /// Mobile layout scaffold for the home page
@@ -175,10 +177,15 @@ class HomeMobileScaffold extends StatelessWidget {
       scrolledUnderElevation: 0,
       leading: Builder(
         builder: (context) {
+          final drawerLabel = MaterialLocalizations.of(
+            context,
+          ).openAppDrawerTooltip;
           return IosIconButton(
             size: 20,
             padding: const EdgeInsets.all(8),
-            minSize: 40,
+            minSize: 48,
+            semanticLabel: drawerLabel,
+            tooltip: drawerLabel,
             builder: (color) => SvgPicture.asset(
               'assets/icons/list.svg',
               width: 14,
@@ -199,76 +206,30 @@ class HomeMobileScaffold extends StatelessWidget {
                 _buildAssistantTitleAvatar(context),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      conversationTitle,
-                      if (providerName != null && modelDisplay != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(6),
-                            onTap: onSelectModel,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 0),
-                              child: AnimatedTextSwap(
-                                text: '$modelDisplay ($providerName)',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: cs.onSurface.withValues(alpha: 0.6),
-                                  fontWeight: AppFontWeights.medium,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
+                  child: _buildAppBarTitleBlock(
+                    context,
+                    cs: cs,
+                    conversationTitle: conversationTitle,
                   ),
                 ),
               ],
             )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                conversationTitle,
-                if (providerName != null && modelDisplay != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: onSelectModel,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 0),
-                        child: AnimatedTextSwap(
-                          text: '$modelDisplay ($providerName)',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: cs.onSurface.withValues(alpha: 0.6),
-                            fontWeight: AppFontWeights.medium,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+          : _buildAppBarTitleBlock(
+              context,
+              cs: cs,
+              conversationTitle: conversationTitle,
             ),
       actions: [
         IosIconButton(
           size: 20,
-          minSize: 44,
+          minSize: 48,
           onTap: onOpenMiniMap,
           semanticLabel: AppLocalizations.of(context)!.miniMapTooltip,
           icon: Lucide.Map,
         ),
         IosIconButton(
           size: 22,
-          minSize: 44,
+          minSize: 48,
           onTap: () async {
             if (canToggleTemporaryConversation) {
               await onToggleTemporaryConversation();
@@ -298,33 +259,82 @@ class HomeMobileScaffold extends StatelessWidget {
     );
   }
 
+  Widget _buildAppBarTitleBlock(
+    BuildContext context, {
+    required ColorScheme cs,
+    required Widget conversationTitle,
+  }) {
+    final hasModel = providerName != null && modelDisplay != null;
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        conversationTitle,
+        if (hasModel)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: AnimatedTextSwap(
+              text: '$modelDisplay ($providerName)',
+              style: TextStyle(
+                fontSize: 11,
+                color: cs.onSurface.withValues(alpha: 0.6),
+                fontWeight: AppFontWeights.medium,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+    );
+    if (!hasModel) return content;
+    // Keep the whole title block tappable so selecting the model reaches the
+    // 48dp touch target minimum without changing the AppBar layout.
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onSelectModel,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: content,
+        ),
+      ),
+    );
+  }
+
   Widget _buildAssistantTitleAvatar(BuildContext context) {
     final assistantProvider = context.watch<AssistantProvider>();
     final currentAssistant = assistantProvider.currentAssistant;
     final currentAssistantId = assistantProvider.currentAssistantId;
 
-    return IosCardPress(
-      borderRadius: BorderRadius.circular(999),
-      baseColor: Colors.transparent,
-      padding: const EdgeInsets.all(2),
-      longPressTimeout: const Duration(milliseconds: 280),
-      onTap: () {
-        onDismissKeyboard();
-        onToggleDrawer();
-      },
-      onLongPress: currentAssistantId == null
-          ? null
-          : () {
-              Haptics.light();
-              AssistantEntryActions.openAssistantSettings(
-                context,
-                currentAssistantId,
-              );
-            },
-      child: AssistantAvatar(
-        assistant: currentAssistant,
-        fallbackName: _getAssistantName(context),
-        size: 28,
+    final drawerLabel = MaterialLocalizations.of(context).openAppDrawerTooltip;
+    return Semantics(
+      button: true,
+      label: drawerLabel,
+      child: IosCardPress(
+        borderRadius: BorderRadius.circular(999),
+        baseColor: Colors.transparent,
+        padding: const EdgeInsets.all(2),
+        hitTestPadding: const EdgeInsets.all(8),
+        longPressTimeout: const Duration(milliseconds: 280),
+        onTap: () {
+          onDismissKeyboard();
+          onToggleDrawer();
+        },
+        onLongPress: currentAssistantId == null
+            ? null
+            : () {
+                Haptics.light();
+                AssistantEntryActions.openAssistantSettings(
+                  context,
+                  currentAssistantId,
+                );
+              },
+        child: AssistantAvatar(
+          assistant: currentAssistant,
+          fallbackName: _getAssistantName(context),
+          size: 28,
+        ),
       ),
     );
   }

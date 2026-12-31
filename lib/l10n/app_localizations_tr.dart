@@ -112,6 +112,10 @@ class AppLocalizationsTr extends AppLocalizations {
   String get settingsPageTts => 'TTS';
 
   @override
+  String get settingsPageVoiceServicesSubtitle =>
+      'TTS, konuşma tanıma, tam çift yönlü arama';
+
+  @override
   String get settingsPageMcp => 'MCP';
 
   @override
@@ -3459,6 +3463,9 @@ class AppLocalizationsTr extends AppLocalizations {
   String get chatInputBarHint => 'AI\'ya mesaj yazın';
 
   @override
+  String get chatInputBarSendMessage => 'Mesaj gönder';
+
+  @override
   String get chatInputBarSelectModelTooltip => 'Model Seç';
 
   @override
@@ -3499,6 +3506,22 @@ class AppLocalizationsTr extends AppLocalizations {
 
   @override
   String get chatInputBarVoiceSavingAudio => 'Ses kaydediliyor…';
+
+  @override
+  String get voiceInputSettingsSectionTitle => 'Voice input';
+
+  @override
+  String get voiceRecordingSettingTitle => 'Save voice recordings';
+
+  @override
+  String get voiceRecordingSettingDescription =>
+      'Keep the audio of your transcribed voice input on this device, attached to the sent message, so you can replay it from the chat without asking the model again or spending tokens. Saved locally only; not available with system speech recognition.';
+
+  @override
+  String get voiceRecordingPlaybackLabel => 'Voice recording';
+
+  @override
+  String get voiceRecordingUnavailable => 'Voice recording unavailable';
 
   @override
   String get audioClipPlayTooltip => 'Sesi oynat';
@@ -7730,6 +7753,10 @@ class AppLocalizationsTr extends AppLocalizations {
   @override
   String get temporaryChatEmptyMessage =>
       'Geçici sohbetler geçmişte görünmez ve ayrıldıktan sonra tamamen silinir.';
+
+  @override
+  String get newChatEmptyStateHint =>
+      'Başlamak için aşağıya bir mesaj yazın veya hızlı bir ifade seçin.';
 
   @override
   String get temporaryChatToggleTooltip => 'Geçici sohbeti aç/kapat';

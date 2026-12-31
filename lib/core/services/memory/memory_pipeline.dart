@@ -16,6 +16,7 @@ import '../../providers/memory_provider_v2.dart';
 import '../../providers/settings_provider.dart';
 import '../api/chat_api_service.dart';
 import '../chat/chat_service.dart';
+import '../chat/conversation_title_policy.dart';
 import 'memory_block_builder.dart';
 import 'memory_extractor.dart';
 import 'memory_gatekeeper.dart';
@@ -347,7 +348,7 @@ class MemoryPipelineService {
             ? MemoryTraceScope.global
             : memoryTraceScopeOf(assistant.memoryWriteScope),
         conversationId: job.conversationId,
-        conversationTitle: convo?.title,
+        conversationTitle: ConversationTitlePolicy.sanitize(convo?.title),
         assistantId: assistant?.id ?? job.assistantId,
         assistantName: assistant?.name,
       );
@@ -533,9 +534,9 @@ class MemoryPipelineService {
             trigger: MemoryTraceTrigger.manual,
             scope: memoryTraceScopeOf(assistant.memoryWriteScope),
             conversationId: conversationId,
-            conversationTitle: chatService
-                .getConversation(conversationId)
-                ?.title,
+            conversationTitle: ConversationTitlePolicy.sanitize(
+              chatService.getConversation(conversationId)?.title,
+            ),
             assistantId: assistant.id,
             assistantName: assistant.name,
           );

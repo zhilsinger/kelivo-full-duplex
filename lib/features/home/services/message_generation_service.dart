@@ -10,11 +10,16 @@ import '../../../core/models/context_operation.dart';
 import '../../../core/models/image_context.dart';
 import '../../../core/services/api/request_image_context.dart';
 import '../../intelligent_ui/host/ui_context_submission.dart';
+
 import 'package:Kelivo/core/providers/external_mounts_provider.dart';
+
 import 'dart:async';
+
 import '../../../core/models/quote_ref.dart';
+
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
+
 import '../../../core/models/assistant.dart';
 import '../../../core/models/chat_input_data.dart';
 import '../../../core/models/chat_message.dart';
@@ -47,6 +52,7 @@ import '../../../core/services/mcp/mcp_tool_service.dart';
 import '../../../core/services/workspace/workspace_tools_service.dart';
 import '../../../core/utils/multimodal_input_utils.dart';
 import '../../../utils/sandbox_path_resolver.dart';
+import '../../../core/services/voice/voice_recording_store.dart';
 import '../../../utils/kelivo_file_uri.dart';
 import '../../../utils/assistant_regex.dart';
 import '../../../core/models/assistant_regex.dart';
@@ -308,6 +314,7 @@ class MessageGenerationService {
       modelId,
       conversation: promptConversation,
       promptTime: promptTime,
+      defaultResponseLanguage: settings.responseLanguageDefault,
     );
     await messageBuilderService.injectMemoryAndRecentChats(
       apiMessages,
@@ -480,6 +487,14 @@ class MessageGenerationService {
     required bool includeInstructionInjections,
     required bool summaryInWorldBookScan,
   }) async {
+    SettingsProvider? settings;
+    if (contextProvider.mounted) {
+      try {
+        settings = contextProvider.read<SettingsProvider>();
+      } catch (_) {
+        settings = null;
+      }
+    }
     final assistant = assistantId == null
         ? null
         : contextProvider.read<AssistantProvider>().getById(assistantId);
@@ -501,6 +516,7 @@ class MessageGenerationService {
       modelId,
       conversation: conversation,
       promptTime: promptTime,
+      defaultResponseLanguage: settings?.responseLanguageDefault ?? 'en',
     );
     if (includeInstructionInjections) {
       await messageBuilderService.injectInstructionPrompts(
@@ -1044,6 +1060,7 @@ class MessageGenerationService {
     final body = await buildPersistedUserMessageParts(
       input,
       assistant: assistant,
+      persistVoiceRecordings: false,
     );
     if (input.quotes.isNotEmpty && body.first is TextPart) {
       body[0] = TextPart(
@@ -1204,9 +1221,12 @@ class MessageGenerationService {
   ///
   /// Text is always present (possibly empty). Attachments follow in the
   /// user's selection order. No legacy attachment markers are produced.
+  static const VoiceRecordingStore _voiceRecordingStore = VoiceRecordingStore();
+
   static Future<List<MessagePart>> buildPersistedUserMessageParts(
     ChatInputData input, {
     required Assistant? assistant,
+    bool persistVoiceRecordings = true,
   }) async {
     if (input.subagentReport case final batch?) {
       return [
@@ -1251,6 +1271,22 @@ class MessageGenerationService {
           ),
         ),
       );
+    }
+    if (persistVoiceRecordings) {
+      for (final recording in input.voiceRecordings) {
+        if (!recording.hasUsableAudio) continue;
+        try {
+          final uri = await _voiceRecordingStore.saveWav(recording.wav);
+          parts.add(
+            VoiceRecordingPart(uri: uri, durationMs: recording.durationMs),
+          );
+        } catch (error) {
+          // Losing the replay clip must never block sending the message.
+          debugPrint(
+            '[MessageGenerationService] Failed to save voice recording: $error',
+          );
+        }
+      }
     }
     return parts;
   }

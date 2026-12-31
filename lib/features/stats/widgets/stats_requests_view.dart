@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../../../core/database/usage_ledger_repository.dart';
 import '../../../core/models/usage_event.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../core/models/media_creation.dart';
 import '../../../theme/app_font_weights.dart';
 import '../models/stats_models.dart';
@@ -314,7 +315,7 @@ class _StatsRequestsViewState extends State<StatsRequestsView> {
               Text(
                 [
                   labels.provider(row.providerId),
-                  ?row.conversationTitle,
+                  ?ConversationTitlePolicy.sanitize(row.conversationTitle),
                   ?_mediaOutput(row),
                 ].join(' · '),
                 maxLines: 1,

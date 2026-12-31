@@ -7,6 +7,7 @@ import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/providers/assistant_provider.dart';
 import 'package:Kelivo/core/providers/tts_provider.dart';
 import 'package:Kelivo/core/services/chat/chat_service.dart';
+import 'package:Kelivo/core/services/voice/full_duplex_call_state.dart';
 import 'package:Kelivo/features/home/controllers/home_page_controller.dart';
 import 'package:Kelivo/features/home/controllers/scroll_controller.dart';
 import 'package:Kelivo/features/home/widgets/chat_input_bar.dart';
@@ -15,6 +16,7 @@ import 'package:Kelivo/features/intelligent_ui/runtime/ui_surface_controller.dar
 import 'package:Kelivo/features/intelligent_ui/runtime/ui_surface_state.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:Kelivo/shared/widgets/snackbar.dart';
+
 import '../../support/business_test_harness.dart';
 
 const _body = r'''ui 1 catalog "kelivo.native/1"
@@ -29,6 +31,7 @@ class _Speech extends TtsProvider {
   _Speech() : super(preferences: createBusinessTestPreferences());
   final calls = <(String, bool, bool)>[];
   final targets = <(String?, bool)>[];
+  final expectedLanguages = <String?>[];
   @override
   bool get isAvailable => true;
   @override
@@ -39,9 +42,11 @@ class _Speech extends TtsProvider {
     bool flush = true,
     bool waitForCompletion = true,
     bool plainText = false,
+    String? expectedLanguage,
   }) async {
     calls.add((text, plainText, waitForCompletion));
     targets.add((messageId, regenerate));
+    expectedLanguages.add(expectedLanguage);
   }
 }
 
@@ -101,6 +106,15 @@ void main() {
       expect(speech.calls.single.$1, isNot(contains('root =')));
       expect(speech.calls.single.$2, isTrue);
       expect(speech.calls.single.$3, isTrue);
+      // A live full-duplex call owns the audio session: chat read-aloud and
+      // auto-read must not start media-stream TTS underneath the call.
+      fullDuplexCallActive.value = true;
+      await controller.speakMessage(message);
+      await controller.speakMessage(message, regenerate: true);
+      await settings.setTtsAutoPlayAssistantReplies(true);
+      await controller.debugHandleAssistantMessageFinished(message);
+      expect(speech.calls, hasLength(1));
+      fullDuplexCallActive.value = false;
       await settings.setTtsAutoPlayAssistantReplies(true);
       await controller.debugHandleAssistantMessageFinished(message);
       expect(speech.calls.last.$1, speech.calls.first.$1);

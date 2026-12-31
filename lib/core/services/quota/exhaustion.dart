@@ -87,7 +87,48 @@ ProviderQuotaErrorPart? quotaFailurePart(
       window?.resetsAt?.isAfter(now) == true) {
     reset ??= window?.resetsAt;
   }
-  String raw = error.toString();
+  return ProviderQuotaErrorPart(
+    providerName: config.name.isEmpty ? config.id : config.name,
+    balance: balance,
+    resetsAt: reset,
+    raw: truncateHeadUtf16Safe(
+      redactProviderRawText(
+        error.toString(),
+        config,
+        modelId: modelId,
+        assistantHeaders: assistantHeaders,
+      ),
+      2048,
+    ),
+  );
+}
+
+/// Redacts provider/relay response text before it is shown in a notice part.
+///
+/// Reuses the same credential sources as [quotaFailurePart]: configured keys,
+/// chat header overrides (including per-key-group values) and OAuth tokens,
+/// then applies [LogRedactor] for generic secret shapes.
+String redactProviderRawText(
+  String raw,
+  ProviderConfig config, {
+  String modelId = '',
+  Map<String, String>? assistantHeaders,
+}) {
+  final overrides = [
+    for (final header in customHeaders(
+      config,
+      modelId,
+      assistantHeaders: assistantHeaders,
+    ).entries)
+      if (const {
+        'authorization',
+        'api-key',
+        'x-api-key',
+        'x-goog-api-key',
+      }.contains(header.key.toLowerCase()))
+        header.value.trim().split(' ').last,
+  ];
+  var redacted = raw;
   for (final key in [
     config.apiKey,
     ...overrides,
@@ -95,12 +136,9 @@ ProviderQuotaErrorPart? quotaFailurePart(
     ?config.oauthCredentials?.refreshToken,
     for (final row in config.apiKeys ?? const []) row.key,
   ]) {
-    if (key.isNotEmpty && raw.contains(key)) raw = raw.replaceAll(key, '***');
+    if (key.isNotEmpty && redacted.contains(key)) {
+      redacted = redacted.replaceAll(key, '***');
+    }
   }
-  return ProviderQuotaErrorPart(
-    providerName: config.name.isEmpty ? config.id : config.name,
-    balance: balance,
-    resetsAt: reset,
-    raw: truncateHeadUtf16Safe(LogRedactor.redactText(raw), 2048),
-  );
+  return LogRedactor.redactText(redacted);
 }

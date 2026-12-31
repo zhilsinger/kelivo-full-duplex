@@ -25,6 +25,11 @@ abstract interface class StreamingTtsAdapter {
   /// Short diagnostic label surfaced in logs/activity.
   String get name;
 
+  /// Whether audio is currently being played through a non-AEC output path
+  /// (for example the provider/system TTS fallback), so the microphone can
+  /// hear it as acoustic echo.
+  bool get isExternalPlaybackActive;
+
   /// Returns PCM16 mono chunks. The stream completes when synthesis (and, for
   /// the non-streaming fallback, playback) finishes. Cancelling the returned
   /// stream must stop synthesis as soon as possible.
@@ -49,16 +54,25 @@ class ProviderTtsAdapter implements StreamingTtsAdapter {
 
   final Future<void> Function(String text) _speak;
   final Future<void> Function() _stop;
+  bool _speaking = false;
 
   @override
   bool get isStreaming => false;
+
+  @override
+  bool get isExternalPlaybackActive => _speaking;
 
   @override
   String get name => 'provider-fallback (non-streaming)';
 
   @override
   Stream<Uint8List> synthesize(String text) async* {
-    await _speak(text);
+    _speaking = true;
+    try {
+      await _speak(text);
+    } finally {
+      _speaking = false;
+    }
   }
 
   @override
@@ -84,6 +98,9 @@ class PcmStreamingTtsAdapter implements StreamingTtsAdapter {
 
   @override
   bool get isStreaming => true;
+
+  @override
+  bool get isExternalPlaybackActive => false;
 
   @override
   Stream<Uint8List> synthesize(String text) => _pcmSource(text);
@@ -136,6 +153,7 @@ class PhononStreamingTtsAdapter implements StreamingTtsAdapter {
   bool _prepared = false;
   Future<bool>? _prepareFuture;
   bool _cancelled = false;
+  bool _fallbackSpeaking = false;
   PhononTtsStatus? _lastStatus;
 
   PhononTtsStatus? get lastStatus => _lastStatus;
@@ -146,11 +164,23 @@ class PhononStreamingTtsAdapter implements StreamingTtsAdapter {
   bool get isStreaming => !_fallbackActive;
 
   @override
+  bool get isExternalPlaybackActive => _fallbackSpeaking;
+
+  @override
   String get name => _fallbackActive
       ? 'provider-fallback (non-streaming)'
       : 'phonon-cpu-streaming (24k→$targetSampleRate pcm16)';
 
   void _log(String message) => onLog?.call(message);
+
+  Future<void> _speakFallback(String text) async {
+    _fallbackSpeaking = true;
+    try {
+      await _fallbackSpeak(text);
+    } finally {
+      _fallbackSpeaking = false;
+    }
+  }
 
   /// Best-effort warm-up: extracts/loads the model ahead of the first reply.
   /// Single-flight; returns true when Phonon is ready to stream.
@@ -184,14 +214,14 @@ class PhononStreamingTtsAdapter implements StreamingTtsAdapter {
   Stream<Uint8List> synthesize(String text) async* {
     _cancelled = false;
     if (_fallbackActive) {
-      await _fallbackSpeak(text);
+      await _speakFallback(text);
       return;
     }
     if (!_prepared) {
       final ready = await prepare();
       if (_cancelled) return;
       if (!ready) {
-        await _fallbackSpeak(text);
+        await _speakFallback(text);
         return;
       }
     }
@@ -211,7 +241,7 @@ class PhononStreamingTtsAdapter implements StreamingTtsAdapter {
       if (!produced) {
         _fallbackActive = true;
         _log('Phonon synthesis failed before audio ($error); falling back');
-        await _fallbackSpeak(text);
+        await _speakFallback(text);
         return;
       }
       _log('Phonon synthesis stopped after partial audio: $error');
@@ -224,7 +254,7 @@ class PhononStreamingTtsAdapter implements StreamingTtsAdapter {
       _fallbackActive = true;
       _prepared = false;
       _log('Phonon produced no audio; falling back to provider TTS');
-      await _fallbackSpeak(text);
+      await _speakFallback(text);
     }
   }
 

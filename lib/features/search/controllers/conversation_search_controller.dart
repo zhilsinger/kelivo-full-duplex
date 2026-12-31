@@ -8,6 +8,7 @@ import '../../../core/database/message_search_index.dart';
 import '../../../core/models/conversation.dart';
 import '../../../core/providers/assistant_provider.dart';
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../utils/searchable_text.dart';
 
 enum ConversationSearchScope { assistant, all }
@@ -150,7 +151,11 @@ class ConversationSearchController extends ChangeNotifier {
     }
     _topics = [
       for (final conversation in scopedConversations())
-        if (_tokens.every(conversation.title.toLowerCase().contains))
+        if (_tokens.every(
+          (ConversationTitlePolicy.sanitize(conversation.title) ?? '')
+              .toLowerCase()
+              .contains,
+        ))
           conversation,
     ];
     _settled = false;

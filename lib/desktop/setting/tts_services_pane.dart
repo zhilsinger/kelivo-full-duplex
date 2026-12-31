@@ -10,6 +10,8 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../../utils/brand_assets.dart';
 import '../../features/settings/pages/tts_settings_page.dart';
 import '../../features/settings/widgets/asr_services_section.dart';
+import '../../features/settings/widgets/voice_call_settings_section.dart';
+import '../../features/settings/widgets/voice_input_settings_section.dart';
 import '../../features/settings/widgets/mimo_reference_audio_picker.dart';
 import '../../features/settings/widgets/voice_service_widgets.dart';
 import '../../features/settings/widgets/volcengine_tts_fields.dart';
@@ -77,6 +79,12 @@ class _DesktopTtsServicesPaneState extends State<DesktopTtsServicesPane> {
 
               const _NetworkTtsList(),
               const AsrServicesSection(desktop: true),
+              const SliverToBoxAdapter(
+                child: VoiceInputSettingsSection(desktop: true),
+              ),
+              const SliverToBoxAdapter(
+                child: VoiceCallSettingsSection(desktop: true),
+              ),
             ],
           ),
         ),
@@ -680,21 +688,22 @@ class _SystemTtsCardState extends State<_SystemTtsCard> {
                     future: tts.listLanguages(),
                     builder: (context, snap) {
                       final langs = snap.data ?? const <String>[];
-                      final cur =
-                          tts.languageTag ??
-                          (langs.contains('zh-CN')
-                              ? 'zh-CN'
-                              : (langs.contains('en-US')
-                                    ? 'en-US'
-                                    : (langs.isNotEmpty ? langs.first : '')));
+                      final current = (tts.languageTag ?? '').trim();
+                      final autoLabel = l10n.ttsServicesPageAutoLabel;
+                      final options = <String>[
+                        autoLabel,
+                        ...langs.where((lang) => lang != autoLabel),
+                      ];
                       return _SelectRow(
                         label: l10n.ttsServicesPageLanguageLabel,
-                        value: cur.isEmpty
-                            ? l10n.ttsServicesPageAutoLabel
-                            : cur,
-                        options: langs,
+                        value: current.isEmpty ? autoLabel : current,
+                        options: options,
                         onSelected: (picked) async {
-                          await tts.setLanguageTag(picked);
+                          if (picked == autoLabel) {
+                            await tts.clearLanguageTag();
+                          } else {
+                            await tts.setLanguageTag(picked);
+                          }
                           if (ctx.mounted) (ctx as Element).markNeedsBuild();
                         },
                       );
@@ -1234,7 +1243,7 @@ Future<TtsServiceOptions?> _showNetworkDialog(
                                     voiceCtl.text = _defaultVoice(kind);
                                     languageCtl.text =
                                         kind == NetworkTtsKind.azure
-                                        ? 'zh-CN'
+                                        ? 'en-US'
                                         : 'auto';
                                     emotionCtl.text = '';
                                     speedCtl.text = '1.0';
@@ -1479,7 +1488,7 @@ Future<TtsServiceOptions?> _showNetworkDialog(
                                 label: l10n.ttsServicesFieldLanguageLabel,
                                 controller: languageCtl,
                                 hint: kind == NetworkTtsKind.azure
-                                    ? 'zh-CN'
+                                    ? 'en-US'
                                     : 'auto',
                               ),
                             ],
@@ -1793,7 +1802,7 @@ Future<TtsServiceOptions?> _showNetworkDialog(
                                   apiKey: apiKey,
                                   baseUrl: base,
                                   language: languageCtl.text.trim().isEmpty
-                                      ? 'zh-CN'
+                                      ? 'en-US'
                                       : languageCtl.text.trim(),
                                   voice: voice,
                                 );
@@ -2118,7 +2127,7 @@ String _defaultVoice(NetworkTtsKind k) {
     case NetworkTtsKind.gemini:
       return 'Kore';
     case NetworkTtsKind.azure:
-      return 'zh-CN-XiaoxiaoNeural';
+      return 'en-US-JennyNeural';
     case NetworkTtsKind.minimax:
       return 'female-shaonv';
     case NetworkTtsKind.qwen:

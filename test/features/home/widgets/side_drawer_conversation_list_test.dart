@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import "../../../support/business_test_harness.dart";
+import "../../../support/provider_notice_fixtures.dart";
 import 'package:Kelivo/core/providers/assistant_provider.dart';
 import 'package:Kelivo/core/providers/user_provider.dart';
 import 'package:Kelivo/core/providers/message_favorites_provider.dart';
@@ -1277,6 +1278,58 @@ void main() {
       expect(find.text('Second topic'), findsOneWidget);
     });
   });
+
+  testWidgets('provider notice titles never show in the drawer', (
+    tester,
+  ) async {
+    final service = createService();
+    await tester.runAsync(service.init);
+    service.seedConversationsForTest([
+      Conversation(id: 'dirty', title: seanAiQuotaNoticeMarkdown),
+      Conversation(id: 'dirty-header', title: seanAiQuotaNoticeHeader),
+      Conversation(id: 'valid', title: 'Valid topic'),
+    ]);
+    await pumpDrawer(tester, service);
+    final l10n = AppLocalizations.of(tester.element(find.byType(SideDrawer)))!;
+    expect(find.textContaining('免费体验次数'), findsNothing);
+    expect(find.text(seanAiQuotaNoticeHeader), findsNothing);
+    expect(find.text(l10n.titleForLocale), findsNWidgets(2));
+    expect(find.text('Valid topic'), findsOneWidget);
+  });
+
+  testWidgets(
+    'chat header shows the localized fallback for a dirty notice title',
+    (tester) async {
+      final service = createService();
+      late Conversation dirty;
+      await tester.runAsync(() async {
+        await service.init();
+        dirty = await service.createConversation(
+          title: seanAiQuotaNoticeMarkdown,
+        );
+      });
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ChatService>.value(
+          value: service,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ConversationTitleBuilder(
+              conversationId: dirty.id,
+              isTemporary: false,
+              builder: (_, title) => Text(title),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(ConversationTitleBuilder)),
+      )!;
+      expect(find.text(l10n.titleForLocale), findsOneWidget);
+      expect(find.textContaining('免费体验次数'), findsNothing);
+    },
+  );
 
   testWidgets('the open chat header rebuilds only for its own title', (
     tester,

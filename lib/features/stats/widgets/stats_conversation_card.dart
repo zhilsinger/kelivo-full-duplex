@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../icons/lucide_adapter.dart';
 import '../../../shared/widgets/ios_tactile.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../models/stats_models.dart';
 import '../utils/stats_format.dart';
 import 'stats_labels.dart';
@@ -79,9 +80,10 @@ class _StatsConversationCardState extends State<StatsConversationCard> {
     final whole = byCost ? widget.totals.costMicros : widget.totals.tokens;
     final title = row.title == null
         ? l10n.statsPageDeletedConversation
-        : row.title!.trim().isEmpty
-        ? l10n.statsPageUnknownTopic
-        : row.title!.trim();
+        : ConversationTitlePolicy.displayTitle(
+            row.title,
+            l10n.statsPageUnknownTopic,
+          );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

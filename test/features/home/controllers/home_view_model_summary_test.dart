@@ -9,6 +9,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:provider/provider.dart';
 
 import '../../../support/business_test_harness.dart';
+import '../../../support/provider_notice_fixtures.dart';
 import 'package:Kelivo/core/database/chat_database_repository.dart';
 import 'package:Kelivo/core/providers/assistant_provider.dart';
 import 'package:Kelivo/core/providers/mcp_provider.dart';
@@ -16,6 +17,7 @@ import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/services/chat/chat_service.dart';
 import 'package:Kelivo/core/services/mcp/mcp_tool_service.dart';
 import 'package:Kelivo/features/home/controllers/home_page_controller.dart';
+import 'package:Kelivo/features/home/controllers/home_view_model.dart';
 import 'package:Kelivo/features/home/controllers/scroll_controller.dart';
 import 'package:Kelivo/features/home/widgets/chat_input_bar.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
@@ -50,6 +52,8 @@ void main() {
   late SettingsProvider settings;
   late AssistantProvider assistantProvider;
   var generateTextRequestCount = 0;
+  var generateTextContent = 'User prefers dark mode.';
+  final summaryErrors = <Object>[];
 
   Future<void> handleApiRequest(HttpRequest request) async {
     final body =
@@ -64,7 +68,7 @@ void main() {
       jsonEncode({
         'choices': [
           {
-            'message': {'content': 'User prefers dark mode.'},
+            'message': {'content': generateTextContent},
           },
         ],
       }),
@@ -84,6 +88,8 @@ void main() {
     chatService = ChatService(existingRepository: repository);
     await chatService.init();
     generateTextRequestCount = 0;
+    generateTextContent = 'User prefers dark mode.';
+    summaryErrors.clear();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen(handleApiRequest);
   });
@@ -165,6 +171,9 @@ void main() {
       ),
     );
     expect(tester.takeException(), isNull);
+    controller!.debugViewModel.onBackgroundTaskError = (task, error) {
+      if (task == BackgroundTaskKind.summary) summaryErrors.add(error);
+    };
     return controller!;
   }
 
@@ -230,6 +239,57 @@ void main() {
       final after = chatService.getConversation(convo.id)!;
       expect(after.summary, 'User prefers dark mode.');
       expect(after.lastSummarizedMessageCount, greaterThan(0));
+    });
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'provider quota notice is never stored as a conversation summary',
+    (tester) async {
+      final controller = await pumpHarness(tester);
+      await tester.runAsync(() async {
+        final convo = await chatService.createConversation(
+          title: 'Ordinary Chat',
+          assistantId: assistantProvider.currentAssistantId,
+        );
+        await seedTwoTurnConversation(convo.id);
+        await chatService.updateConversationSummary(convo.id, 'Old summary', 0);
+        generateTextContent = seanAiQuotaNoticeMarkdown;
+
+        await controller.debugViewModel.debugMaybeGenerateSummaryFor(convo.id);
+
+        expect(generateTextRequestCount, 1);
+        final after = chatService.getConversation(convo.id)!;
+        expect(after.summary, 'Old summary');
+        expect(
+          (await repository.getConversation(convo.id))!.summary,
+          'Old summary',
+        );
+        expect(summaryErrors, hasLength(1));
+      });
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('truncated notice header is not stored as a summary', (
+    tester,
+  ) async {
+    final controller = await pumpHarness(tester);
+    await tester.runAsync(() async {
+      final convo = await chatService.createConversation(
+        title: 'Ordinary Chat',
+        assistantId: assistantProvider.currentAssistantId,
+      );
+      await seedTwoTurnConversation(convo.id);
+      generateTextContent = seanAiQuotaNoticeHeader;
+
+      await controller.debugViewModel.debugMaybeGenerateSummaryFor(convo.id);
+
+      expect(generateTextRequestCount, 1);
+      final after = chatService.getConversation(convo.id)!;
+      expect(after.summary, anyOf(isNull, isEmpty));
+      expect(after.lastSummarizedMessageCount, 0);
+      expect(summaryErrors, ['empty_response']);
     });
     expect(tester.takeException(), isNull);
   });

@@ -40,6 +40,7 @@ import '../model_spec/model_spec_resolver.dart';
 import 'builtin_tools.dart';
 import 'chat_api_helpers.dart';
 import '../quota/exhaustion.dart';
+import '../chat/response_language.dart';
 import 'provider_request_headers.dart';
 import 'providers/claude_official.dart';
 import 'providers/google_gemini.dart';
@@ -995,6 +996,11 @@ class ChatApiService {
       builtInToolMode: BuiltInToolMode.searchOnly,
       skipImageParsing: skipImageParsing,
     );
+    // A relay can answer utility prompts (titles, summaries, memory, media
+    // names) with an HTTP 200 quota/account notice in place of model output.
+    // Never hand that service text back as a generated result.
+    final notice = ResponseLanguagePolicy.providerNoticeKind(result.text);
+    if (notice != null) throw ProviderNoticeResponseException(notice);
     return result.text;
   }
 

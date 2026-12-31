@@ -5,12 +5,16 @@ import 'package:flutter/foundation.dart';
 
 import '../../providers/asr_provider.dart';
 import '../asr/asr_service_options.dart';
+import '../chat/response_language.dart';
 import 'adaptive_turn_taking.dart';
 import 'full_duplex_audio_bridge.dart';
 import 'phrase_chunker.dart';
 import 'plugin_asr_audio_capture.dart';
 import 'streaming_tts_adapter.dart';
 import 'turn_taking_policy.dart';
+import 'voice_call_command.dart';
+import 'voice_speech_gate.dart';
+import 'voice_visual_signal.dart';
 
 // ignore_for_file: prefer_initializing_formals
 
@@ -39,7 +43,14 @@ class FullDuplexVoiceConfig {
     this.replyStartTimeout = const Duration(seconds: 6),
     this.maxSpeechChunkLength = 180,
     this.playbackSampleRate = 16000,
-    this.playbackTailGuard = const Duration(milliseconds: 100),
+    this.playbackTailGuard = const Duration(milliseconds: 200),
+    this.commandPartialConfirm = const Duration(milliseconds: 250),
+    this.voicedThreshold = 0.25,
+    this.minSustainedSpeechFrames = 3,
+    this.strongPeakLevel = 0.5,
+    this.echoBargeInThreshold = 0.7,
+    this.echoBargeInFrames = 15,
+    this.externalPlaybackGuard = const Duration(milliseconds: 350),
   });
 
   /// Input RMS level (0–1, plugin scale) that counts as user speech.
@@ -79,9 +90,41 @@ class FullDuplexVoiceConfig {
   final int playbackSampleRate;
 
   /// Extra wait after the estimated end of queued PCM to cover the native
-  /// AudioTrack buffer, so the last words are not cut off when listening
-  /// resumes.
+  /// jitter prebuffer (up to 120 ms before the first frame plays) plus the
+  /// AudioTrack write-ahead, so the last words are not cut off when listening
+  /// resumes. 200 ms covers the 120 ms prebuffer and one 20 ms frame with
+  /// margin; overriding it downward can truncate tails.
   final Duration playbackTailGuard;
+
+  /// How long a matching ASR *partial* end-call command must stay stable
+  /// before it is dispatched, so a transient mis-recognition can be revised.
+  final Duration commandPartialConfirm;
+
+  /// Input peak level that proves voiced near-field speech for the ambient
+  /// speech gate.
+  final double voicedThreshold;
+
+  /// Sustained speech-threshold frames that prove voiced speech for the
+  /// ambient speech gate.
+  final int minSustainedSpeechFrames;
+
+  /// Peak level that makes stock ASR hallucinations acceptable because the
+  /// user actually spoke loudly.
+  final double strongPeakLevel;
+
+  /// Input level required to interrupt the assistant while audio is playing
+  /// outside the native AEC session (provider/system TTS fallback or an app
+  /// media clip). Acoustic echo from that audio reaches the microphone
+  /// uncancelled, so barge-in needs near-field speech-level evidence.
+  final double echoBargeInThreshold;
+
+  /// Sustained frames required at [echoBargeInThreshold] while non-AEC
+  /// playback is active or still echoing out.
+  final int echoBargeInFrames;
+
+  /// How long after non-AEC playback stops its acoustic tail and metadata
+  /// latency are still treated as echo.
+  final Duration externalPlaybackGuard;
 }
 
 /// Coordinates continuous post-AEC listening, the existing ASR provider, the
@@ -104,11 +147,20 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     required Future<void> Function() cancelReply,
     required String Function() readReplyText,
     required bool Function() isReplyActive,
+    bool Function()? externalPlaybackActive,
+    Future<void> Function()? stopExternalPlayback,
     StreamingTtsAdapter? ttsAdapter,
     TurnTakingPolicy? turnTakingPolicy,
     AdaptiveTurnTakingModel? adaptiveTurnModel,
     FullDuplexVoiceConfig config = const FullDuplexVoiceConfig(),
+    String Function()? defaultLanguage,
+    VoiceVisualSignalController? visualSignal,
+    VoiceReplyActivity Function()? readReplyActivity,
   }) : _bridge = bridge,
+       _visualSignal = visualSignal ?? VoiceVisualSignalController(),
+       _ownsVisualSignal = visualSignal == null,
+       _readReplyActivity = readReplyActivity,
+       _defaultLanguage = defaultLanguage,
        _asr = asr,
        _selectedAsr = selectedAsr,
        _ttsAvailable = ttsAvailable,
@@ -118,6 +170,8 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
        _cancelReply = cancelReply,
        _readReplyText = readReplyText,
        _isReplyActive = isReplyActive,
+       _externalPlaybackActive = externalPlaybackActive,
+       _stopExternalPlayback = stopExternalPlayback,
        _ttsAdapter = ttsAdapter,
        _adaptiveModel = config.adaptiveTurnTaking
            ? (adaptiveTurnModel ?? turnTakingPolicy?.adaptiveModel)
@@ -147,11 +201,26 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   final Future<void> Function() _cancelReply;
   final String Function() _readReplyText;
   final bool Function() _isReplyActive;
+  final bool Function()? _externalPlaybackActive;
+  final Future<void> Function()? _stopExternalPlayback;
   final StreamingTtsAdapter? _ttsAdapter;
   final AdaptiveTurnTakingModel? _adaptiveModel;
   final TurnTakingPolicy _turnPolicy;
   final SpeechPhraseChunker _phraseChunker;
   final FullDuplexVoiceConfig _config;
+  final String Function()? _defaultLanguage;
+  final VoiceVisualSignalController _visualSignal;
+  final bool _ownsVisualSignal;
+  final VoiceReplyActivity Function()? _readReplyActivity;
+
+  /// Invoked when the user speaks an explicit end-call command such as
+  /// "end the call" or "end the call and continue your work".
+  ///
+  /// The command path intentionally never calls [cancelReply], so active chat
+  /// generation, tool loops, and paired tool call/results keep running while
+  /// the voice session tears itself down. The session controller wires this
+  /// callback to its normal hang-up path.
+  Future<void> Function(VoiceCallCommandMatch match)? onVoiceCommand;
 
   FullDuplexVoiceState _state = FullDuplexVoiceState.idle;
   String? _error;
@@ -162,6 +231,7 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
 
   Timer? _tickTimer;
   StreamSubscription<double>? _levelSub;
+  StreamSubscription<double>? _playbackLevelSub;
   StreamSubscription<FullDuplexAecStatus>? _statusSub;
   StreamSubscription<Uint8List>? _adaptiveCaptureSub;
   bool _asrListenerAttached = false;
@@ -175,12 +245,47 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   bool _speechActive = false;
   DateTime? _lastVoiceAt;
   int _bargeFrames = 0;
+  DateTime? _thinkingStartedAt;
 
   bool _awaitingReply = false;
   int _replyOffset = 0;
   String _pendingSpeech = '';
   DateTime? _replyStartedAt;
   String _lastUtterance = '';
+  String? _turnTargetLanguage;
+  bool _speechSuppressed = false;
+
+  /// Snapshot of assistant speech still queued when a barge-in stops
+  /// playback. If the interrupting utterance is later rejected by the speech
+  /// gate, the reply is resumed from this snapshot instead of being cut off.
+  bool _bargeInDuringReply = false;
+  String _bargeInPendingSpeech = '';
+  List<String> _bargeInSpeechQueue = const <String>[];
+
+  /// Non-AEC playback tracking (provider/system TTS fallback or app media
+  /// clips). Its echo can reach the microphone uncancelled.
+  bool _externalPlaybackWasActive = false;
+  DateTime? _externalPlaybackGuardUntil;
+  bool _asrSuspendedForExternalPlayback = false;
+
+  /// Set once an end-call command has been dispatched; the engine stops
+  /// reading levels/ASR and lets the command handler stop the session.
+  bool _endingCommand = false;
+
+  /// Deferred barge-in cancellation: stopping TTS happens immediately on
+  /// barge-in, but cancelling the assistant reply is delayed until the
+  /// interrupting utterance is accepted as a real user turn. That keeps an
+  /// end-call command spoken over the assistant from cancelling chat work.
+  bool _replyCancelPending = false;
+
+  /// Per-utterance evidence for [VoiceSpeechGate].
+  int _utteranceSpeechFrames = 0;
+  double _utterancePeakLevel = 0;
+  bool _utteranceFromBargeIn = false;
+
+  /// Pending ASR-partial end-call command and its confirmation tick count.
+  VoiceCallCommandMatch? _pendingCommandMatch;
+  int _pendingCommandTicks = 0;
 
   final Queue<String> _speechQueue = Queue<String>();
   bool _speaking = false;
@@ -198,6 +303,11 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   FullDuplexVoiceState get state => _state;
   String? get error => _error;
   double get inputLevel => _inputLevel;
+
+  /// Smoothed, throttled visual signal for the wave line and avatar dynamics.
+  /// Driven only by verified mic/playback levels, real interruption events,
+  /// session state and deterministic thinking inputs.
+  VoiceVisualSignalController get visualSignal => _visualSignal;
   FullDuplexAecStatus? get aecStatus => _aecStatus;
   String get partialTranscript => _asr.transcript;
 
@@ -260,6 +370,16 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     if (_disposed || _stopped) return;
     if (isActive) return;
     _error = null;
+    _endingCommand = false;
+    _replyCancelPending = false;
+    _bargeInDuringReply = false;
+    _bargeInPendingSpeech = '';
+    _bargeInSpeechQueue = const <String>[];
+    _externalPlaybackWasActive = false;
+    _externalPlaybackGuardUntil = null;
+    _asrSuspendedForExternalPlayback = false;
+    _clearPendingCommand();
+    _resetUtteranceEvidence();
 
     final options = _selectedAsr();
     if (options == null || !options.isConfigured) {
@@ -290,6 +410,9 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _setState(FullDuplexVoiceState.starting);
     _asr.audioCaptureOverride = () => PluginAsrAudioCapture(bridge: _bridge);
     _levelSub = _bridge.inputLevels.listen(_onLevel);
+    if (_bridge case final FullDuplexPlaybackLevelSource source) {
+      _playbackLevelSub = source.playbackLevels.listen(_onAssistantLevel);
+    }
     _statusSub = _bridge.aecStatus.listen((status) {
       _aecStatus = status;
       if (!_disposed) notifyListeners();
@@ -329,8 +452,19 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   /// resumes listening. Any reply text produced after this point is ignored
   /// until the next user turn.
   Future<void> stopSpeaking() async {
-    if (_disposed || _stopped) return;
+    if (_disposed || _stopped || _endingCommand) return;
+    final interrupting =
+        _awaitingReply ||
+        _speaking ||
+        _state == FullDuplexVoiceState.speaking ||
+        _state == FullDuplexVoiceState.thinking;
+    if (interrupting) _visualSignal.pulseInterrupt();
     _speechEpoch++;
+    _replyCancelPending = false;
+    _bargeInDuringReply = false;
+    _bargeInPendingSpeech = '';
+    _bargeInSpeechQueue = const <String>[];
+    _clearPendingCommand();
     _speechQueue.clear();
     _pendingSpeech = '';
     _queuedUntil = null;
@@ -344,6 +478,9 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     } catch (_) {}
     try {
       await _stopSpeech();
+    } catch (_) {}
+    try {
+      await _stopExternalPlayback?.call();
     } catch (_) {}
     try {
       await _bridge.clearPlayback();
@@ -367,14 +504,23 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _awaitingReply = false;
     _speaking = false;
     _speechActive = false;
+    _replyCancelPending = false;
+    _thinkingStartedAt = null;
+    _bargeInDuringReply = false;
+    _bargeInPendingSpeech = '';
+    _bargeInSpeechQueue = const <String>[];
+    _asrSuspendedForExternalPlayback = false;
     _adaptiveDecision = null;
     _adaptiveModel?.resetTurn();
+    _clearPendingCommand();
+    _resetUtteranceEvidence();
     try {
       await _ttsAdapter?.cancel();
     } catch (_) {}
     await _teardown();
     if (!_disposed) {
       _setState(FullDuplexVoiceState.idle);
+      _visualSignal.reset();
     }
   }
 
@@ -383,6 +529,8 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _tickTimer = null;
     await _levelSub?.cancel();
     _levelSub = null;
+    await _playbackLevelSub?.cancel();
+    _playbackLevelSub = null;
     await _statusSub?.cancel();
     _statusSub = null;
     await _adaptiveCaptureSub?.cancel();
@@ -434,7 +582,12 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   }
 
   Future<void> _startAsr() async {
-    if (_disposed || _stopped || _asrStarting || _finishing || _asrReady) {
+    if (_disposed ||
+        _stopped ||
+        _endingCommand ||
+        _asrStarting ||
+        _finishing ||
+        _asrReady) {
       return;
     }
     final options = _selectedAsr();
@@ -461,32 +614,103 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   }
 
   void _onAsrChanged() {
-    if (_disposed) return;
+    if (_disposed || _stopped || _endingCommand) return;
     if (_asr.state == AsrSessionState.error && _error == null) {
       _fail(_asr.error ?? 'Speech recognition failed.');
       return;
     }
+    if (_asrReady && !_finishing) {
+      final partialMatch = VoiceCallCommandMatcher.match(
+        _asr.transcript,
+        allowPartial: true,
+      );
+      if (partialMatch != null) {
+        _pendingCommandMatch = partialMatch;
+      } else {
+        _clearPendingCommand();
+      }
+    } else {
+      _clearPendingCommand();
+    }
     notifyListeners();
   }
 
+  bool get _hasNonAecPlayback =>
+      (_ttsAdapter?.isExternalPlaybackActive ?? false) ||
+      (_externalPlaybackActive?.call() ?? false);
+
+  /// Tracks non-AEC playback and returns whether its echo must currently be
+  /// treated as self-audio (active playback or its acoustic tail guard).
+  bool _refreshExternalPlayback(DateTime now) {
+    final active = _hasNonAecPlayback;
+    if (active) {
+      _externalPlaybackGuardUntil = now.add(_config.externalPlaybackGuard);
+      if (!_externalPlaybackWasActive) {
+        _externalPlaybackWasActive = true;
+        _bargeFrames = 0;
+        _suspendForExternalPlayback();
+      }
+    } else if (_externalPlaybackWasActive) {
+      _externalPlaybackWasActive = false;
+      _bargeFrames = 0;
+      _externalPlaybackGuardUntil = now.add(_config.externalPlaybackGuard);
+    }
+    final until = _externalPlaybackGuardUntil;
+    return active || (until != null && now.isBefore(until));
+  }
+
+  void _suspendForExternalPlayback() {
+    if (_finishing ||
+        _assistantBusy ||
+        _disposed ||
+        _stopped ||
+        _endingCommand) {
+      return;
+    }
+    _speechActive = false;
+    _lastVoiceAt = null;
+    _clearPendingCommand();
+    _resetUtteranceEvidence();
+    if (_asrReady) {
+      _asrReady = false;
+      _asrSuspendedForExternalPlayback = true;
+      unawaited(_asr.cancel());
+    }
+  }
+
   void _onLevel(double level) {
-    if (_disposed || _stopped) return;
+    if (_disposed || _stopped || _endingCommand) return;
     _inputLevel = level;
-    if (_asrReady && !_finishing) {
+    _visualSignal.setMicLevel(level);
+    final now = DateTime.now();
+    final echoGuard = _refreshExternalPlayback(now);
+    if (_asrReady && !_finishing && !echoGuard) {
       if (level >= _config.speechThreshold) {
         if (!_speechActive) {
           // New turn: clear per-turn adaptive latches; streaming model state
           // stays continuous.
           _adaptiveDecision = null;
           _adaptiveModel?.resetTurn();
+          _clearPendingCommand();
+          _resetUtteranceEvidence();
         }
         _speechActive = true;
-        _lastVoiceAt = DateTime.now();
+        _lastVoiceAt = now;
+      }
+      if (_speechActive) {
+        if (level >= _config.speechThreshold) _utteranceSpeechFrames++;
+        if (level > _utterancePeakLevel) _utterancePeakLevel = level;
       }
     }
-    if (_assistantBusy && level >= _config.bargeInThreshold) {
+    final bargeThreshold = echoGuard
+        ? _config.echoBargeInThreshold
+        : _config.bargeInThreshold;
+    final bargeFrames = echoGuard
+        ? _config.echoBargeInFrames
+        : _config.bargeInFrames;
+    if (_assistantBusy && level >= bargeThreshold) {
       _bargeFrames++;
-      if (_bargeFrames >= _config.bargeInFrames) {
+      if (_bargeFrames >= bargeFrames) {
         _bargeFrames = 0;
         unawaited(_bargeIn());
       }
@@ -496,9 +720,34 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// Native playback-level frames (RMS of PCM actually written to the output
+  /// AudioTrack). Missing frames hold the last value and then calm.
+  void _onAssistantLevel(double level) {
+    if (_disposed || _stopped || _endingCommand) return;
+    _visualSignal.setAssistantLevel(level);
+  }
+
   void _tick() {
-    if (_disposed || _stopped) return;
+    if (_disposed || _stopped || _endingCommand) return;
     final now = DateTime.now();
+    final echoGuard = _refreshExternalPlayback(now);
+    if (_asrSuspendedForExternalPlayback &&
+        !echoGuard &&
+        !_finishing &&
+        !_assistantBusy &&
+        _state == FullDuplexVoiceState.listening) {
+      _asrSuspendedForExternalPlayback = false;
+      _resumeListening();
+    }
+    final pendingCommand = _pendingCommandMatch;
+    if (pendingCommand != null) {
+      _pendingCommandTicks++;
+      if (_pendingCommandTicks >= _commandConfirmTicks) {
+        _clearPendingCommand();
+        _dispatchVoiceCommand(pendingCommand);
+        return;
+      }
+    }
     if (_asrReady && !_finishing && _speechActive && _lastVoiceAt != null) {
       // Adaptive model only influences the endpoint silence window. Barge-in
       // stays on its own independent level-threshold path above.
@@ -519,12 +768,16 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
         return;
       }
     }
+    if (_state == FullDuplexVoiceState.thinking || _awaitingReply) {
+      _updateVisualThinking(now);
+    }
     if (_awaitingReply || _speaking) _pollReply(now);
   }
 
   Future<void> _completeUtterance() async {
-    if (_finishing || _disposed || _stopped) return;
+    if (_finishing || _disposed || _stopped || _endingCommand) return;
     _finishing = true;
+    _clearPendingCommand();
     _speechActive = false;
     _adaptiveDecision = null;
     _adaptiveModel?.resetTurn();
@@ -537,31 +790,81 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
       text = (await _asr.finish()).trim();
     } catch (error) {
       _finishing = false;
-      if (!_disposed && !_stopped) {
+      if (!_disposed && !_stopped && !_endingCommand) {
         _fail('Transcription failed: $error');
       }
       return;
     }
     _finishing = false;
-    if (_disposed || _stopped) return;
+    if (_disposed || _stopped || _endingCommand) return;
 
-    _lastUtterance = text;
-    if (text.isEmpty) {
+    // Explicit end-call commands end the voice session without cancelling the
+    // active chat/tool loop and are never submitted as a chat turn.
+    final command = VoiceCallCommandMatcher.match(text);
+    if (command != null) {
+      _lastUtterance = text;
+      _dispatchVoiceCommand(command);
+      return;
+    }
+
+    final gate = VoiceSpeechGate.evaluate(
+      transcript: text,
+      evidence: VoiceUtteranceEvidence(
+        speechFrames: _utteranceSpeechFrames,
+        peakLevel: _utterancePeakLevel,
+        fromBargeIn: _utteranceFromBargeIn,
+      ),
+      config: VoiceSpeechGateConfig(
+        speechThreshold: _config.speechThreshold,
+        voicedThreshold: _config.voicedThreshold,
+        minSustainedSpeechFrames: _config.minSustainedSpeechFrames,
+        strongPeakLevel: _config.strongPeakLevel,
+      ),
+    );
+    if (!gate.accepted) {
+      // Ambient/noise transcriptions are dropped silently: no chat turn, no
+      // reply cancellation, and return to listening for the next real turn.
+      _lastUtterance = '';
+      _replyCancelPending = false;
+      if (_bargeInDuringReply) {
+        _resumeInterruptedReply();
+        return;
+      }
       _setState(FullDuplexVoiceState.listening);
       await _startAsr();
       return;
     }
 
+    _lastUtterance = text;
+    final cancelPending = _replyCancelPending && !_endingCommand;
+    _replyCancelPending = false;
+    _bargeInDuringReply = false;
+    _bargeInPendingSpeech = '';
+    _bargeInSpeechQueue = const <String>[];
     _resetReplyTracking();
+    _turnTargetLanguage = ResponseLanguagePolicy.resolveTargetLanguage(
+      latestUserText: text,
+      appLocaleTag: _defaultLanguage?.call() ?? 'en',
+    );
     _setState(FullDuplexVoiceState.thinking);
+    if (cancelPending) {
+      // Legitimate barge-in: the interrupting turn was accepted as a real
+      // user utterance, so now cancel the interrupted assistant reply.
+      try {
+        await _cancelReply();
+      } catch (_) {}
+      if (_disposed || _stopped || _endingCommand) return;
+    }
     bool accepted;
     try {
       accepted = await _sendUtterance(text);
     } catch (error) {
-      if (!_disposed && !_stopped) _fail('Could not send message: $error');
+      if (!_disposed && !_stopped && !_endingCommand) {
+        _fail('Could not send message: $error');
+      }
       return;
     }
-    if (_disposed || _stopped) return;
+    if (_disposed || _stopped || _endingCommand) return;
     if (!accepted) {
       _setState(FullDuplexVoiceState.listening);
       await _startAsr();
@@ -581,6 +884,43 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _queuedUntil = null;
     _awaitingReply = false;
     _speaking = false;
+    _turnTargetLanguage = null;
+    _speechSuppressed = false;
+    _replyCancelPending = false;
+    _bargeInDuringReply = false;
+    _bargeInPendingSpeech = '';
+    _bargeInSpeechQueue = const <String>[];
+  }
+
+  /// Resumes the assistant reply that a false/noise barge-in interrupted.
+  ///
+  /// The interrupting utterance was rejected by [VoiceSpeechGate], so it must
+  /// not cancel the reply or drop the rest of the assistant's answer. Restore
+  /// queued speech, pick up any reply text emitted meanwhile, and resume the
+  /// normal pump.
+  void _resumeInterruptedReply() {
+    final replyActive = _isReplyActive();
+    final hasRemainingText = _readReplyText().length > _replyOffset;
+    if (_bargeInPendingSpeech.isNotEmpty) {
+      _pendingSpeech = '$_bargeInPendingSpeech$_pendingSpeech';
+    }
+    _speechQueue.addAll(_bargeInSpeechQueue);
+    _bargeInDuringReply = false;
+    _bargeInPendingSpeech = '';
+    _bargeInSpeechQueue = const <String>[];
+    final hasSpeech =
+        _speechQueue.isNotEmpty || _pendingSpeech.trim().isNotEmpty;
+    if (!replyActive && !hasRemainingText && !hasSpeech) {
+      _setState(FullDuplexVoiceState.listening);
+      unawaited(_startAsr());
+      return;
+    }
+    final now = DateTime.now();
+    _awaitingReply = true;
+    _replyStartedAt = now;
+    _setState(FullDuplexVoiceState.thinking);
+    _pollReply(now);
+    if (_speechQueue.isNotEmpty) unawaited(_pumpSpeech());
   }
 
   void _pollReply(DateTime now) {
@@ -590,7 +930,14 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
       final delta = text.substring(_replyOffset);
       _replyOffset = text.length;
       _pendingSpeech += delta;
-      _drainReadySpeech(force: false);
+      if (!_speechSuppressed &&
+          !ResponseLanguagePolicy.maySpeak(
+            text,
+            targetLanguage: _turnTargetLanguage,
+          )) {
+        _suppressTurnSpeech();
+      }
+      if (!_speechSuppressed) _drainReadySpeech(force: false);
     }
     final startedAt = _replyStartedAt;
     final finished =
@@ -600,12 +947,51 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
                 now.difference(startedAt) >= _config.replyStartTimeout));
     if (!finished) return;
     _awaitingReply = false;
-    _drainReadySpeech(force: true);
+    if (!_speechSuppressed) _drainReadySpeech(force: true);
     if (!_speaking &&
         _speechQueue.isEmpty &&
         _activePumpEpoch != _speechEpoch) {
       _resumeListening();
     }
+  }
+
+  /// A relay notice or a Chinese reply on a non-Chinese turn must not be
+  /// spoken. Stop whatever is already playing and ignore the rest of the turn.
+  void _suppressTurnSpeech() {
+    if (_speechSuppressed) return;
+    _speechSuppressed = true;
+    _speechEpoch++;
+    _speechQueue.clear();
+    _pendingSpeech = '';
+    _queuedUntil = null;
+    _speaking = false;
+    _bargeInDuringReply = false;
+    _bargeInPendingSpeech = '';
+    _bargeInSpeechQueue = const <String>[];
+    unawaited(_cancelAdapterQuietly());
+    unawaited(_stopSpeechQuietly());
+    unawaited(_clearPlaybackQuietly());
+    if (_state == FullDuplexVoiceState.speaking) {
+      _setState(FullDuplexVoiceState.thinking);
+    }
+  }
+
+  Future<void> _cancelAdapterQuietly() async {
+    try {
+      await _ttsAdapter?.cancel();
+    } catch (_) {}
+  }
+
+  Future<void> _stopSpeechQuietly() async {
+    try {
+      await _stopSpeech();
+    } catch (_) {}
+  }
+
+  Future<void> _clearPlaybackQuietly() async {
+    try {
+      await _bridge.clearPlayback();
+    } catch (_) {}
   }
 
   void _drainReadySpeech({required bool force}) {
@@ -614,11 +1000,23 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
       if (boundary <= 0) break;
       final chunk = _pendingSpeech.substring(0, boundary).trim();
       _pendingSpeech = _pendingSpeech.substring(boundary);
-      if (chunk.isNotEmpty) _speechQueue.add(chunk);
+      if (chunk.isNotEmpty &&
+          ResponseLanguagePolicy.maySpeak(
+            chunk,
+            targetLanguage: _turnTargetLanguage,
+          )) {
+        _speechQueue.add(chunk);
+      }
     }
     if (force && _pendingSpeech.trim().isNotEmpty) {
-      _speechQueue.add(_pendingSpeech.trim());
+      final remainder = _pendingSpeech.trim();
       _pendingSpeech = '';
+      if (ResponseLanguagePolicy.maySpeak(
+        remainder,
+        targetLanguage: _turnTargetLanguage,
+      )) {
+        _speechQueue.add(remainder);
+      }
     }
     if (_speechQueue.isNotEmpty) unawaited(_pumpSpeech());
   }
@@ -671,6 +1069,12 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   /// into the native AEC playback session; otherwise the existing provider
   /// `speak` path runs unchanged (non-streaming fallback).
   Future<void> _speakChunk(String chunk, int epoch) async {
+    if (!ResponseLanguagePolicy.maySpeak(
+      chunk,
+      targetLanguage: _turnTargetLanguage,
+    )) {
+      return;
+    }
     final adapter = _ttsAdapter;
     if (adapter == null) {
       await _speak(chunk);
@@ -686,6 +1090,13 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
         if (_disposed || _stopped || epoch != _speechEpoch) break;
         if (pcm.isEmpty) continue;
         bytes += pcm.length;
+        if (_playbackLevelSub == null) {
+          // No native output-level source (e.g. test bridges): derive verified
+          // assistant energy from the actual PCM chunk being enqueued.
+          _visualSignal.setAssistantLevel(
+            VoiceVisualSignalController.pcm16Level(pcm),
+          );
+        }
         _scheduleQueuedPlayback(pcm.length);
         await _bridge.enqueuePlayback(pcm);
       }
@@ -733,7 +1144,12 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   }
 
   void _resumeListening() {
-    if (_disposed || _stopped || _state == FullDuplexVoiceState.error) return;
+    if (_disposed ||
+        _stopped ||
+        _endingCommand ||
+        _state == FullDuplexVoiceState.error) {
+      return;
+    }
     if (_state != FullDuplexVoiceState.listening) {
       _setState(FullDuplexVoiceState.listening);
     }
@@ -741,7 +1157,15 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   }
 
   Future<void> _bargeIn() async {
-    if (_disposed || _stopped || !_assistantBusy) return;
+    if (_disposed || _stopped || _endingCommand || !_assistantBusy) return;
+    // Real user barge-in: emit the interruption pulse immediately, before any
+    // async teardown, so the visual reaction is tied to the exact moment.
+    _visualSignal.pulseInterrupt();
+    final replyActive = _isReplyActive();
+    final cancelPending = _replyCancelPending || _awaitingReply || replyActive;
+    _bargeInDuringReply = _awaitingReply || _speaking || replyActive;
+    _bargeInPendingSpeech = _pendingSpeech;
+    _bargeInSpeechQueue = List<String>.unmodifiable(_speechQueue);
     _speechEpoch++;
     _speechQueue.clear();
     _pendingSpeech = '';
@@ -753,6 +1177,9 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _bargeFrames = 0;
     _speechActive = true;
     _lastVoiceAt = DateTime.now();
+    _replyCancelPending = cancelPending;
+    _clearPendingCommand();
+    _resetUtteranceEvidence(fromBargeIn: true);
     _setState(FullDuplexVoiceState.listening);
     try {
       await _ttsAdapter?.cancel();
@@ -761,12 +1188,79 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
       await _stopSpeech();
     } catch (_) {}
     try {
-      await _bridge.clearPlayback();
+      await _stopExternalPlayback?.call();
     } catch (_) {}
     try {
-      await _cancelReply();
+      await _bridge.clearPlayback();
     } catch (_) {}
+    // Intentionally NOT calling _cancelReply() here: if the interrupting
+    // phrase is an end-call command, active chat generation and its paired
+    // tool loop must keep running. A normal interrupting utterance cancels
+    // the old reply when it is accepted in _completeUtterance.
     await _startAsr();
+  }
+
+  void _dispatchVoiceCommand(VoiceCallCommandMatch match) {
+    if (_disposed || _stopped || _endingCommand) return;
+    _endingCommand = true;
+    _clearPendingCommand();
+    _speechEpoch++;
+    _speechQueue.clear();
+    _pendingSpeech = '';
+    _queuedUntil = null;
+    _awaitingReply = false;
+    _speaking = false;
+    _speechActive = false;
+    _bargeFrames = 0;
+    _adaptiveDecision = null;
+    _adaptiveModel?.resetTurn();
+    _replyCancelPending = false;
+    _bargeInDuringReply = false;
+    _bargeInPendingSpeech = '';
+    _bargeInSpeechQueue = const <String>[];
+    _resetUtteranceEvidence();
+    _lastUtterance = match.text;
+    final handler = onVoiceCommand;
+    if (handler == null) {
+      unawaited(stop());
+    } else {
+      unawaited(_runVoiceCommand(handler, match));
+    }
+  }
+
+  Future<void> _runVoiceCommand(
+    Future<void> Function(VoiceCallCommandMatch match) handler,
+    VoiceCallCommandMatch match,
+  ) async {
+    try {
+      await handler(match);
+    } catch (_) {
+      // A failing command handler must never leave the audio engine running.
+      if (!_disposed && !_stopped) {
+        try {
+          await stop();
+        } catch (_) {}
+      }
+    }
+  }
+
+  int get _commandConfirmTicks {
+    final tickMs = _config.tickInterval.inMilliseconds;
+    if (tickMs <= 0) return 1;
+    final required =
+        (_config.commandPartialConfirm.inMilliseconds + tickMs - 1) ~/ tickMs;
+    return required < 1 ? 1 : required;
+  }
+
+  void _clearPendingCommand() {
+    _pendingCommandMatch = null;
+    _pendingCommandTicks = 0;
+  }
+
+  void _resetUtteranceEvidence({bool fromBargeIn = false}) {
+    _utteranceSpeechFrames = 0;
+    _utterancePeakLevel = 0;
+    _utteranceFromBargeIn = fromBargeIn;
   }
 
   void _fail(String message) {
@@ -775,6 +1269,13 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _asrReady = false;
     _awaitingReply = false;
     _speaking = false;
+    _replyCancelPending = false;
+    _bargeInDuringReply = false;
+    _bargeInPendingSpeech = '';
+    _bargeInSpeechQueue = const <String>[];
+    _asrSuspendedForExternalPlayback = false;
+    _clearPendingCommand();
+    _resetUtteranceEvidence();
     _tickTimer?.cancel();
     _tickTimer = null;
     _setState(FullDuplexVoiceState.error);
@@ -784,7 +1285,58 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
   void _setState(FullDuplexVoiceState next) {
     if (_state == next || _disposed) return;
     _state = next;
+    _syncVisualPhase(next);
     notifyListeners();
+  }
+
+  static VoiceVisualPhase _visualPhaseFor(FullDuplexVoiceState state) =>
+      switch (state) {
+        FullDuplexVoiceState.idle => VoiceVisualPhase.idle,
+        FullDuplexVoiceState.starting => VoiceVisualPhase.starting,
+        FullDuplexVoiceState.listening => VoiceVisualPhase.listening,
+        FullDuplexVoiceState.transcribing => VoiceVisualPhase.transcribing,
+        FullDuplexVoiceState.thinking => VoiceVisualPhase.thinking,
+        FullDuplexVoiceState.speaking => VoiceVisualPhase.speaking,
+        FullDuplexVoiceState.error => VoiceVisualPhase.error,
+      };
+
+  void _syncVisualPhase(FullDuplexVoiceState state) {
+    if (_disposed) return;
+    if (state == FullDuplexVoiceState.thinking) {
+      _thinkingStartedAt ??= DateTime.now();
+      _visualSignal.setEnginePhase(VoiceVisualPhase.thinking);
+      _updateVisualThinking(_thinkingStartedAt!);
+      return;
+    }
+    _thinkingStartedAt = null;
+    _visualSignal.setEnginePhase(_visualPhaseFor(state));
+    _visualSignal.updateThinking(const VoiceThinkingInput.none());
+  }
+
+  /// Recomputes deterministic thinking depth from the live working state and
+  /// the host reply probe (reasoning/tool parts). No percentage is produced.
+  void _updateVisualThinking(DateTime now) {
+    if (_disposed) return;
+    if (_state != FullDuplexVoiceState.thinking) {
+      _visualSignal.updateThinking(const VoiceThinkingInput.none());
+      return;
+    }
+    final started = _thinkingStartedAt;
+    final elapsed = started == null || now.isBefore(started)
+        ? Duration.zero
+        : now.difference(started);
+    final probe = _readReplyActivity?.call() ?? VoiceReplyActivity.none;
+    _visualSignal.updateThinking(
+      VoiceThinkingInput(
+        working: true,
+        reasoningActive: probe.reasoningActive,
+        reasoningElapsed: probe.reasoningElapsed.isNegative
+            ? Duration.zero
+            : probe.reasoningElapsed,
+        toolCalls: probe.toolCalls < 0 ? 0 : probe.toolCalls,
+        workingElapsed: elapsed,
+      ),
+    );
   }
 
   @override
@@ -793,6 +1345,7 @@ class FullDuplexVoiceEngine extends ChangeNotifier {
     _disposed = true;
     _tickTimer?.cancel();
     unawaited(_teardown());
+    if (_ownsVisualSignal) _visualSignal.dispose();
     super.dispose();
   }
 }

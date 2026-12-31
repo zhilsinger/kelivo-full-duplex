@@ -226,6 +226,31 @@ void main() {
     });
   });
 
+  test('parseInputFromMessage omits saved voice recordings', () {
+    final service = MessageBuilderService(
+      chatService: _FakeChatService(const {}),
+      contextProvider: _FakeBuildContext(),
+    );
+    final input = service.parseInputFromMessage(
+      ChatMessage(
+        role: 'user',
+        conversationId: 'c1',
+        parts: const [
+          TextPart('voice note'),
+          VoiceRecordingPart(
+            uri: 'kelivo-file:///upload/voice_recordings/a.wav',
+            durationMs: 1200,
+          ),
+        ],
+      ),
+    );
+
+    expect(input.text, 'voice note');
+    expect(input.imagePaths, isEmpty);
+    expect(input.documents, isEmpty);
+    expect(input.voiceRecordings, isEmpty);
+  });
+
   group('MessageBuilderService.parseInputFromApiMap', () {
     test('uses content text and internal media paths only', () {
       final service = MessageBuilderService(
@@ -1918,5 +1943,40 @@ void main() {
         ]);
       },
     );
+  });
+
+  test('provider notice parts never enter API history even with reasoning', () {
+    final service = MessageBuilderService(
+      chatService: _FakeChatService(const {}),
+      contextProvider: _FakeBuildContext(),
+    );
+    final user = _message(id: 'u1', role: 'user', content: 'Hello');
+    final quotaNotice = ChatMessage(
+      id: 'quota',
+      role: 'assistant',
+      conversationId: 'conversation-1',
+      parts: const [
+        ReasoningPart('hidden thinking'),
+        ProviderQuotaErrorPart(
+          providerName: 'Sean AI',
+          raw: '你的 Sean AI 免费体验次数用完啦',
+        ),
+      ],
+    );
+    final authNotice = ChatMessage(
+      id: 'auth',
+      role: 'assistant',
+      conversationId: 'conversation-1',
+      parts: const [
+        ProviderAuthErrorPart(providerId: 'p1'),
+        TextPart(''),
+      ],
+    );
+    final history = service.buildApiMessages(
+      messages: [user, quotaNotice, authNotice],
+      versionSelections: const {},
+      currentConversation: null,
+    );
+    expect(history.map((message) => message['role']), ['user']);
   });
 }

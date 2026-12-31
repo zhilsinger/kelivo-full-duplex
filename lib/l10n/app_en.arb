@@ -37,6 +37,10 @@
   "settingsPageHotkeys": "Hotkeys",
   "settingsPageSearch": "Search",
   "settingsPageTts": "TTS",
+  "settingsPageVoiceServicesSubtitle": "TTS, speech recognition, full-duplex call",
+  "@settingsPageVoiceServicesSubtitle": {
+    "description": "Subtitle under the Voice Services row in Settings listing what that page controls: text-to-speech, speech recognition, and full-duplex voice call settings including the avatar."
+  },
   "settingsPageMcp": "MCP",
   "settingsPageQuickPhrase": "Quick Phrase",
   "settingsPageInstructionInjection": "Instruction Injection",
@@ -1723,6 +1727,10 @@
   "sideDrawerNicknameHint": "Enter new nickname",
   "sideDrawerRename": "Rename",
   "chatInputBarHint": "Type a message for AI",
+  "chatInputBarSendMessage": "Send message",
+  "@chatInputBarSendMessage": {
+    "description": "Accessibility label and tooltip of the chat composer send button when it sends the typed message."
+  },
   "chatInputBarSelectModelTooltip": "Select Model",
   "chatInputBarOnlineSearchTooltip": "Online Search",
   "chatInputBarReasoningStrengthTooltip": "Reasoning Strength",
@@ -1737,6 +1745,11 @@
   "chatInputBarVoiceAttachAudioTooltip": "Stop and attach as audio",
   "chatInputBarVoiceSendAudioTooltip": "Send recording",
   "chatInputBarVoiceSavingAudio": "Saving audio…",
+  "voiceInputSettingsSectionTitle": "Voice input",
+  "voiceRecordingSettingTitle": "Save voice recordings",
+  "voiceRecordingSettingDescription": "Keep the audio of your transcribed voice input on this device, attached to the sent message, so you can replay it from the chat without asking the model again or spending tokens. Saved locally only; not available with system speech recognition.",
+  "voiceRecordingPlaybackLabel": "Voice recording",
+  "voiceRecordingUnavailable": "Voice recording unavailable",
   "audioClipPlayTooltip": "Play audio",
   "audioClipPauseTooltip": "Pause",
   "audioClipPlaybackFailed": "Couldn't play this audio",
@@ -4150,6 +4163,10 @@
   "titleForLocale": "New Chat",
   "temporaryChatTitle": "Temporary Chat",
   "temporaryChatEmptyMessage": "Temporary chats do not appear in history and will be deleted completely after you leave.",
+  "newChatEmptyStateHint": "Type a message below, or pick a quick phrase to get started.",
+  "@newChatEmptyStateHint": {
+    "description": "Hint shown on an empty New Chat screen under the greeting, above the message composer. Explains that the user can type a message or choose a quick phrase to start chatting."
+  },
   "temporaryChatToggleTooltip": "Toggle temporary chat",
   "quickPhraseBackTooltip": "Back",
   "quickPhraseGlobalTitle": "Quick Phrase",
@@ -13099,6 +13116,21 @@
   },
   "@chatInputBarVoiceSavingAudio": {
     "description": "Status label shown while the recorded voice audio is being saved."
+  },
+  "@voiceInputSettingsSectionTitle": {
+    "description": "Header of the Voice input section on the speech/TTS settings page, above the save-voice-recordings toggle."
+  },
+  "@voiceRecordingSettingTitle": {
+    "description": "Label of the settings toggle that saves the user's transcribed voice input as a local audio clip attached to the sent message for replay."
+  },
+  "@voiceRecordingSettingDescription": {
+    "description": "Description under the save-voice-recordings toggle explaining that the clip stays on this device, is replayed without another model request or token cost, and is not available with system speech recognition."
+  },
+  "@voiceRecordingPlaybackLabel": {
+    "description": "Label of the play/replay control row for a saved voice recording attached to a sent user message in the chat thread."
+  },
+  "@voiceRecordingUnavailable": {
+    "description": "Label shown in the chat thread when a saved voice recording file is missing from this device and cannot be played."
   },
   "@audioClipPlayTooltip": {
     "description": "Tooltip on the play button of an audio clip player when playback is paused."

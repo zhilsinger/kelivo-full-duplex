@@ -286,6 +286,12 @@ abstract class AppLocalizations {
   /// **'TTS'**
   String get settingsPageTts;
 
+  /// Subtitle under the Voice Services row in Settings listing what that page controls: text-to-speech, speech recognition, and full-duplex voice call settings including the avatar.
+  ///
+  /// In en, this message translates to:
+  /// **'TTS, speech recognition, full-duplex call'**
+  String get settingsPageVoiceServicesSubtitle;
+
   /// Menu item and settings row label opening MCP (Model Context Protocol) server settings; kept untranslated as an acronym.
   ///
   /// In en, this message translates to:
@@ -6232,6 +6238,12 @@ abstract class AppLocalizations {
   /// **'Type a message for AI'**
   String get chatInputBarHint;
 
+  /// Accessibility label and tooltip of the chat composer send button when it sends the typed message.
+  ///
+  /// In en, this message translates to:
+  /// **'Send message'**
+  String get chatInputBarSendMessage;
+
   /// Tooltip and menu label for the button that opens model selection.
   ///
   /// In en, this message translates to:
@@ -6315,6 +6327,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Saving audio…'**
   String get chatInputBarVoiceSavingAudio;
+
+  /// Header of the Voice input section on the speech/TTS settings page, above the save-voice-recordings toggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice input'**
+  String get voiceInputSettingsSectionTitle;
+
+  /// Label of the settings toggle that saves the user's transcribed voice input as a local audio clip attached to the sent message for replay.
+  ///
+  /// In en, this message translates to:
+  /// **'Save voice recordings'**
+  String get voiceRecordingSettingTitle;
+
+  /// Description under the save-voice-recordings toggle explaining that the clip stays on this device, is replayed without another model request or token cost, and is not available with system speech recognition.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the audio of your transcribed voice input on this device, attached to the sent message, so you can replay it from the chat without asking the model again or spending tokens. Saved locally only; not available with system speech recognition.'**
+  String get voiceRecordingSettingDescription;
+
+  /// Label of the play/replay control row for a saved voice recording attached to a sent user message in the chat thread.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice recording'**
+  String get voiceRecordingPlaybackLabel;
+
+  /// Label shown in the chat thread when a saved voice recording file is missing from this device and cannot be played.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice recording unavailable'**
+  String get voiceRecordingUnavailable;
 
   /// Tooltip on the play button of an audio clip player when playback is paused.
   ///
@@ -13686,6 +13728,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Temporary chats do not appear in history and will be deleted completely after you leave.'**
   String get temporaryChatEmptyMessage;
+
+  /// Hint shown on an empty New Chat screen under the greeting, above the message composer. Explains that the user can type a message or choose a quick phrase to start chatting.
+  ///
+  /// In en, this message translates to:
+  /// **'Type a message below, or pick a quick phrase to get started.'**
+  String get newChatEmptyStateHint;
 
   /// Tooltip/semantic label for the button that toggles temporary chat mode.
   ///

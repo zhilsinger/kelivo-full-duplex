@@ -47,10 +47,10 @@ class PhononTtsEngine(private val context: Context) {
         const val CHANNEL = "com.psyche.kelivo/phonon_tts"
         const val MODEL_ASSET_DIR = "phonon/phonon-31m-en"
         const val MODEL_VERSION = "phonon-31m-en@a924866d9e6e2ad91fc3c797d3ef28587f021026-v1"
-        const val SOURCE_RATE = 24000
-        const val TARGET_RATE = 16000
-        const val LANG = "en"
-        const val RAYON_THREADS = "4"
+        const val SOURCE_RATE = PhononConfig.SOURCE_RATE
+        const val TARGET_RATE = PhononConfig.TARGET_RATE
+        const val LANG = PhononConfig.LANG
+        const val RAYON_THREADS = PhononConfig.RAYON_THREADS
         const val LICENSE = "Apache-2.0 (model weights); MIT OR Apache-2.0 (xn-ptts runtime)"
 
         private data class ModelFile(val name: String, val size: Long, val sha256: String)
@@ -175,6 +175,14 @@ class PhononTtsEngine(private val context: Context) {
             "rayonThreads" to RAYON_THREADS,
             "license" to LICENSE,
             "mode" to "phonon-cpu-streaming",
+            "voice" to PhononConfig.VOICE,
+            "outputGain" to PhononConfig.OUTPUT_GAIN,
+            "limiterKnee" to PhononConfig.LIMITER_KNEE,
+            "resamplerTaps" to PhononConfig.RESAMPLER_TAPS,
+            "resamplerKaiserBeta" to PhononConfig.RESAMPLER_KAISER_BETA,
+            "resamplerCutoffScale" to PhononConfig.RESAMPLER_CUTOFF_SCALE,
+            "resamplerPhases" to PhononConfig.RESAMPLER_PHASES,
+            "resamplerCutoff" to PhononConfig.cutoffFor(SOURCE_RATE, TARGET_RATE),
         )
     }
 
@@ -213,8 +221,8 @@ class PhononTtsEngine(private val context: Context) {
             val dir = ensureModelExtracted()
             val instance = PhononTTS(dir.absolutePath, LANG)
             val available = instance.voices
-            if (available.contains("default")) {
-                instance.setVoice("default")
+            if (available.contains(PhononConfig.VOICE)) {
+                instance.setVoice(PhononConfig.VOICE)
             } else if (available.isNotEmpty()) {
                 instance.setVoice(available.first())
             }

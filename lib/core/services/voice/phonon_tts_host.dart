@@ -25,6 +25,12 @@ class PhononTtsStatus {
     this.rayonThreads = '4',
     this.license = '',
     this.mode = 'phonon-cpu-streaming',
+    this.voice = 'default',
+    this.outputGain = 1.5,
+    this.limiterKnee = 0.9,
+    this.resamplerTaps = 49,
+    this.resamplerCutoff = 0.62,
+    this.resamplerPhases = 128,
   });
 
   final bool available;
@@ -42,11 +48,30 @@ class PhononTtsStatus {
   final String license;
   final String mode;
 
+  /// Phonon voice name selected by the native host (bundled model: `default`).
+  final String voice;
+
+  /// Fixed linear output gain applied before PCM16 conversion.
+  final double outputGain;
+
+  /// Soft-limiter knee above which tanh limiting compresses peaks.
+  final double limiterKnee;
+
+  /// 49-tap Kaiser polyphase resampler (24 kHz model -> session rate).
+  final int resamplerTaps;
+  final double resamplerCutoff;
+  final int resamplerPhases;
+
   bool get ready => available && loaded;
 
   static int _asInt(Object? value, int fallback) {
     if (value is int) return value;
     if (value is num) return value.toInt();
+    return fallback;
+  }
+
+  static double _asDouble(Object? value, double fallback) {
+    if (value is num) return value.toDouble();
     return fallback;
   }
 
@@ -69,6 +94,12 @@ class PhononTtsStatus {
       rayonThreads: map['rayonThreads']?.toString() ?? '4',
       license: map['license']?.toString() ?? '',
       mode: map['mode']?.toString() ?? 'phonon-cpu-streaming',
+      voice: map['voice']?.toString() ?? 'default',
+      outputGain: _asDouble(map['outputGain'], 1.5),
+      limiterKnee: _asDouble(map['limiterKnee'], 0.9),
+      resamplerTaps: _asInt(map['resamplerTaps'], 49),
+      resamplerCutoff: _asDouble(map['resamplerCutoff'], 0.62),
+      resamplerPhases: _asInt(map['resamplerPhases'], 128),
     );
   }
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/models/assistant.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../icons/lucide_adapter.dart';
 import '../../../shared/widgets/ios_tactile.dart';
 import '../../home/widgets/assistant_avatar.dart';
@@ -272,9 +273,10 @@ extension on StatsOverview {
         entries: [
           for (final row in snapshot.topicActivity)
             StatsRankEntry(
-              label: (row.title ?? '').trim().isEmpty
-                  ? l10n.statsPageUnknownTopic
-                  : row.title!.trim(),
+              label: ConversationTitlePolicy.displayTitle(
+                row.title,
+                l10n.statsPageUnknownTopic,
+              ),
               count: row.count,
               leading: Icon(Lucide.MessageSquare, size: 15, color: muted),
             ),

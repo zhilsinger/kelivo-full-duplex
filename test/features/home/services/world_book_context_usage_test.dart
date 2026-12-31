@@ -20,6 +20,7 @@ import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/providers/user_provider.dart';
 import 'package:Kelivo/core/providers/world_book_provider.dart';
 import 'package:Kelivo/core/services/chat/chat_service.dart';
+import 'package:Kelivo/core/services/chat/response_language.dart';
 import 'package:Kelivo/core/services/mcp/mcp_tool_service.dart';
 import 'package:Kelivo/core/services/world_book_activation.dart';
 import 'package:Kelivo/core/services/workspace/workspace_tools_service.dart';
@@ -378,7 +379,8 @@ void main() {
           );
           expect(
             usage.snapshot(conversationId)!.usedTokens,
-            estimateTokens('hello'),
+            estimateTokens(ResponseLanguagePolicy.instruction()) +
+                estimateTokens('hello'),
           );
 
           await books.updateBook(changed.id, (_) => changed);
@@ -394,7 +396,8 @@ void main() {
           );
           expect(
             usage.snapshot(conversationId)!.usedTokens,
-            estimateTokens('hello'),
+            estimateTokens(ResponseLanguagePolicy.instruction()) +
+                estimateTokens('hello'),
           );
         });
       });

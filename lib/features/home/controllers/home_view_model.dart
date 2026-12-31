@@ -3,18 +3,25 @@ import '../../../core/models/native_compaction.dart';
 import '../../../core/models/provider_oauth.dart';
 import '../../../core/models/carried_original.dart';
 import '../../../core/services/api/native_compaction_context.dart';
+
 import 'package:flutter/foundation.dart' show listEquals;
+
 import '../../../core/models/message_part.dart';
+
 import 'dart:isolate';
+
 import '../../../core/services/chat/compression_planner.dart';
 import '../../../core/models/compression_config.dart';
 import '../../../core/models/auto_retry_options.dart';
 import '../../../core/services/chat/compression_templates.dart';
 import '../../../core/models/context_operation.dart';
 import '../../../core/services/scheduled_tasks_service.dart';
+
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../../../core/models/chat_input_data.dart';
 import '../../../core/models/assistant.dart';
 import '../../../core/models/reasoning_request.dart';
@@ -27,6 +34,7 @@ import '../../../core/providers/settings_provider.dart';
 import '../../../core/models/model_spec.dart' show ChatProtocol;
 import '../../../core/services/api/chat_api_service.dart';
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../core/services/logging/flutter_logger.dart';
 import '../../../core/services/model_spec/model_spec_resolver.dart';
 import '../../../core/services/memory/memory_pipeline.dart';
@@ -779,6 +787,7 @@ class HomeViewModel extends ChangeNotifier {
       quotes: input.quotes,
       imagePaths: List<String>.of(input.imagePaths),
       documents: List<DocumentAttachment>.of(input.documents),
+      voiceRecordings: List<PendingVoiceRecording>.of(input.voiceRecordings),
       uiContext: input.uiContext,
       draftSubmission: input.draftSubmission,
     );
@@ -1958,7 +1967,7 @@ class HomeViewModel extends ChangeNotifier {
         .replaceAll('{content}', content);
 
     try {
-      final title = (await ChatApiService.generateText(
+      final rawTitle = (await ChatApiService.generateText(
         attribution: UsageAttribution(
           UsagePurpose.title,
           conversationId: convo.id,
@@ -1971,7 +1980,10 @@ class HomeViewModel extends ChangeNotifier {
         reasoning: reasoning,
         skipImageParsing: true,
       )).trim();
-      if (title.isNotEmpty) {
+      // Utility calls can receive a relay quota notice as HTTP 200 text; it is
+      // never a conversation title.
+      final title = ConversationTitlePolicy.sanitize(rawTitle);
+      if (title != null) {
         await _chatService.renameConversation(
           convo.id,
           title,
@@ -1984,7 +1996,12 @@ class HomeViewModel extends ChangeNotifier {
           notifyListeners();
         }
       } else {
-        onBackgroundTaskError?.call(BackgroundTaskKind.title, 'empty_response');
+        onBackgroundTaskError?.call(
+          BackgroundTaskKind.title,
+          ConversationTitlePolicy.isProviderNotice(rawTitle)
+              ? 'provider_notice'
+              : 'empty_response',
+        );
       }
     } catch (e) {
       FlutterLogger.log(
@@ -2081,7 +2098,7 @@ class HomeViewModel extends ChangeNotifier {
     traceStep?.appendPrompt(prompt);
 
     try {
-      final summary = (await ChatApiService.generateText(
+      final rawSummary = (await ChatApiService.generateText(
         attribution: UsageAttribution(
           UsagePurpose.summary,
           conversationId: convo.id,
@@ -2094,7 +2111,11 @@ class HomeViewModel extends ChangeNotifier {
         reasoning: reasoning,
         skipImageParsing: true,
       )).trim();
-      traceStep?.appendResponse(summary);
+      traceStep?.appendResponse(rawSummary);
+      // Never store a provider quota notice as a conversation summary.
+      final summary = ConversationTitlePolicy.isProviderNotice(rawSummary)
+          ? ''
+          : rawSummary;
 
       if (summary.isNotEmpty) {
         await _chatService.updateConversationSummary(
@@ -2151,7 +2172,7 @@ class HomeViewModel extends ChangeNotifier {
             ? MemoryTraceScope.global
             : memoryTraceScopeOf(assistant.memoryWriteScope),
         conversationId: convo.id,
-        conversationTitle: convo.title,
+        conversationTitle: ConversationTitlePolicy.sanitize(convo.title),
         assistantId: assistant?.id,
         assistantName: assistant?.name,
       );

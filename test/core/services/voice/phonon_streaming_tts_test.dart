@@ -175,6 +175,84 @@ class _FakePhononHost implements PhononTtsHost {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Phonon status exposes resampler and gain quality config', () {
+    const defaults = PhononTtsStatus(available: true, loaded: true);
+    expect(defaults.voice, 'default');
+    expect(defaults.outputGain, 1.5);
+    expect(defaults.limiterKnee, 0.9);
+    expect(defaults.resamplerTaps, 49);
+    expect(defaults.resamplerCutoff, 0.62);
+    expect(defaults.resamplerPhases, 128);
+
+    final parsed = PhononTtsStatus.fromMap(<Object?, Object?>{
+      'available': true,
+      'loaded': true,
+      'voice': 'default',
+      'outputGain': 1.5,
+      'limiterKnee': 0.9,
+      'resamplerTaps': 49,
+      'resamplerCutoff': 0.62,
+      'resamplerPhases': 128,
+    });
+    expect(parsed.voice, 'default');
+    expect(parsed.outputGain, 1.5);
+    expect(parsed.limiterKnee, 0.9);
+    expect(parsed.resamplerTaps, 49);
+    expect(parsed.resamplerCutoff, 0.62);
+    expect(parsed.resamplerPhases, 128);
+
+    // Older hosts without the quality keys still parse to safe defaults.
+    final partial = PhononTtsStatus.fromMap(<Object?, Object?>{
+      'available': true,
+      'loaded': true,
+      'outputGain': 2,
+    });
+    expect(partial.outputGain, 2.0);
+    expect(partial.resamplerTaps, 49);
+    expect(partial.resamplerCutoff, 0.62);
+  });
+
+  test('voice config default tail guard covers the native prebuffer', () {
+    const config = FullDuplexVoiceConfig();
+    expect(config.playbackTailGuard, const Duration(milliseconds: 200));
+    expect(config.playbackSampleRate, 16000);
+    const overridden = FullDuplexVoiceConfig(
+      playbackTailGuard: Duration(milliseconds: 350),
+    );
+    expect(overridden.playbackTailGuard, const Duration(milliseconds: 350));
+  });
+
+  test(
+    'resolveStreamingTtsAdapter prefers explicit PCM then Phonon then provider',
+    () {
+      final host = _FakePhononHost();
+      final provider = resolveStreamingTtsAdapter(
+        speak: (_) async {},
+        stop: () async {},
+      );
+      expect(provider, isA<ProviderTtsAdapter>());
+      expect(provider.isStreaming, isFalse);
+
+      final phonon = resolveStreamingTtsAdapter(
+        speak: (_) async {},
+        stop: () async {},
+        phononHost: host,
+      );
+      expect(phonon, isA<PhononStreamingTtsAdapter>());
+      expect(phonon.isStreaming, isTrue);
+
+      final pcm = resolveStreamingTtsAdapter(
+        speak: (_) async {},
+        stop: () async {},
+        phononHost: host,
+        pcmSource: (_) => const Stream<Uint8List>.empty(),
+      );
+      expect(pcm, isA<PcmStreamingTtsAdapter>());
+      expect(pcm.isStreaming, isTrue);
+      expect(pcm.name, 'pcm-streaming');
+    },
+  );
+
   test('Phonon adapter streams PCM chunks and prepares once', () async {
     final host = _FakePhononHost(chunkBytes: 640, chunksPerUtterance: 3);
     var fallbackSpeaks = 0;
@@ -195,6 +273,8 @@ void main() {
     expect(host.synthTexts, <String>['hello']);
     expect(host.synthRates, <int>[16000]);
     expect(fallbackSpeaks, 0);
+    expect(adapter.lastStatus?.resamplerTaps, 49);
+    expect(adapter.lastStatus?.outputGain, 1.5);
   });
 
   test('Phonon adapter targets the resolved session playback rate', () async {
@@ -530,6 +610,42 @@ void main() {
       await adapter.synthesize('silent host').drain<void>();
       expect(spoken, <String>['silent host']);
       expect(adapter.isFallbackActive, isTrue);
+    },
+  );
+
+  test('provider fallback reports external playback while speaking', () async {
+    final gate = Completer<void>();
+    final adapter = ProviderTtsAdapter(
+      speak: (_) async => gate.future,
+      stop: () async {},
+    );
+    expect(adapter.isExternalPlaybackActive, isFalse);
+    final done = adapter.synthesize('hello').drain<void>();
+    await Future<void>.delayed(Duration.zero);
+    expect(adapter.isExternalPlaybackActive, isTrue);
+    gate.complete();
+    await done;
+    expect(adapter.isExternalPlaybackActive, isFalse);
+  });
+
+  test(
+    'Phonon provider fallback reports external playback while speaking',
+    () async {
+      final host = _FakePhononHost(ready: false);
+      final gate = Completer<void>();
+      final adapter = PhononStreamingTtsAdapter(
+        host: host,
+        fallbackSpeak: (_) async => gate.future,
+        fallbackStop: () async {},
+      );
+      await adapter.prepare();
+      expect(adapter.isExternalPlaybackActive, isFalse);
+      final done = adapter.synthesize('hello').drain<void>();
+      await Future<void>.delayed(Duration.zero);
+      expect(adapter.isExternalPlaybackActive, isTrue);
+      gate.complete();
+      await done;
+      expect(adapter.isExternalPlaybackActive, isFalse);
     },
   );
 }

@@ -1,4 +1,5 @@
 import 'package:Kelivo/utils/utf16_safe_cut.dart';
+
 import '../models/carried_original.dart';
 import '../models/attachment_retention.dart';
 import 'compression_repository.dart';
@@ -14,19 +15,26 @@ import '../utils/conversation_fork_title.dart';
 import '../models/quote_ref.dart';
 import '../../features/chat/models/conversation_find_candidate.dart';
 import '../../features/chat/services/conversation_find_worker.dart';
+
 import 'package:Kelivo/features/search/utils/searchable_text.dart';
 import 'package:Kelivo/features/intelligent_ui/storage/ui_search_index.dart';
 import 'package:Kelivo/features/intelligent_ui/text/ui_search_text.dart';
+
 import '../../features/intelligent_ui/host/ui_context_submission.dart';
 import '../../features/intelligent_ui/models/ui_context_attachment.dart';
+
 import 'dart:async';
 import 'dart:collection';
+
 import '../../features/intelligent_ui/storage/ui_state_repository.dart';
 import '../../features/intelligent_ui/storage/ui_state_transfer.dart';
 import '../../features/intelligent_ui/host/ui_source_map.dart';
+
 import 'package:Kelivo/core/models/tool_permission_mode.dart';
+
 import '../models/composer_draft.dart';
 import 'composer_draft_store.dart';
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -34,6 +42,7 @@ import 'dart:isolate';
 import 'package:crypto/crypto.dart';
 
 import '../services/backup/backup_sha256.dart';
+
 import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -109,7 +118,7 @@ Map<String, String> decodeSharedFileSessions(Iterable<(String, Object?)> rows) {
 /// Attachment inventory queries use alias p. An inline URI cannot name a
 /// managed file. Keep other fields intact, including the malformed-row signal.
 const attachmentReferencePayloadSql = r'''
-  CASE WHEN p.kind IN ('image','file') THEN CASE
+  CASE WHEN p.kind IN ('image','file','voice_recording') THEN CASE
     WHEN NOT json_valid(p.payload) THEN '{'
     WHEN substr(ltrim(json_extract(p.payload, '$.uri')), 1, 5) = 'data:'
       THEN json_replace(p.payload, '$.uri', 'data:,')
@@ -2073,7 +2082,7 @@ class ChatDatabaseRepository {
             .customSelect(
               'SELECT part_id, revision_id, ordinal, kind, payload '
               'FROM message_part_rows '
-              "WHERE kind IN ('image', 'file') AND part_id > ? "
+              "WHERE kind IN ('image', 'file', 'voice_recording') AND part_id > ? "
               'ORDER BY part_id LIMIT ?;',
               variables: [Variable<int>(cursor), Variable<int>(batchSize)],
             )
@@ -2175,6 +2184,19 @@ class ChatDatabaseRepository {
           mime: part.mime,
           assetId: part.assetId,
           unavailable: nextUnavailable,
+        ).encodePayload(),
+        parseError: null,
+      );
+    }
+    if (part is VoiceRecordingPart) {
+      final nextUri = rewriteUri(part.uri);
+      if (nextUri == part.uri) {
+        return (payload: payload, parseError: null);
+      }
+      return (
+        payload: VoiceRecordingPart(
+          uri: nextUri,
+          durationMs: part.durationMs,
         ).encodePayload(),
         parseError: null,
       );
@@ -5937,6 +5959,10 @@ ORDER BY message_order
         );
         if (draftSubmission != null) {
           await composerDrafts.consumeInTransaction(draftSubmission);
+        } else {
+          // Voice/suggestion sends bypass the composer submission path; the
+          // first real user turn still retires the reusable new-entry seed.
+          await composerDrafts.retireNewEntryInTransaction(conversation.id);
         }
         return (
           conversation: persisted,
@@ -8383,6 +8409,112 @@ WHERE g.conversation_id=? AND g.anchor_order>?
   /// How long deletion tombstones are kept before being pruned. Pruning
   /// happens opportunistically inside [deleteConversation]'s transaction.
   static const tombstoneRetention = Duration(days: 90);
+
+  Future<Set<String>> _voiceRecordingUrisForPayloads(
+    String sql,
+    List<Variable<Object>> variables,
+  ) async {
+    final rows = await _db.customSelect(sql, variables: variables).get();
+    final uris = <String>{};
+    for (final row in rows) {
+      try {
+        final part = VoiceRecordingPart.fromPayload(
+          row.read<String>('payload'),
+        );
+        uris.add(part.uri);
+      } on FormatException {
+        // A malformed row carries no trusted path to delete.
+      }
+    }
+    return uris;
+  }
+
+  /// Saved voice recording URIs in [conversationIds] and their persisted
+  /// subagent descendants.
+  Future<Set<String>> voiceRecordingUrisForConversations(
+    Iterable<String> conversationIds,
+  ) async {
+    final ids = conversationIds.toSet().toList(growable: false);
+    if (ids.isEmpty) return <String>{};
+    return _voiceRecordingUrisForPayloads(
+      '''
+WITH RECURSIVE tree(id) AS (
+  SELECT value FROM json_each(?)
+  UNION
+  SELECT c.id FROM conversation_rows c JOIN tree t
+    ON json_extract(
+      CASE WHEN json_valid(c.extras_json) THEN c.extras_json ELSE '{}' END,
+      '\$.subagent.parent'
+    ) = t.id
+)
+SELECT DISTINCT payload FROM message_part_rows
+WHERE kind = 'voice_recording' AND conversation_id IN (SELECT id FROM tree);
+''',
+      [Variable<String>(jsonEncode(ids))],
+    );
+  }
+
+  /// Saved voice recording URIs referenced by the given message revisions.
+  Future<Set<String>> voiceRecordingUrisForMessages(
+    Iterable<String> messageIds,
+  ) async {
+    final ids = messageIds.toSet().toList(growable: false);
+    if (ids.isEmpty) return <String>{};
+    return _voiceRecordingUrisForPayloads(
+      'SELECT DISTINCT payload FROM message_part_rows '
+      "WHERE kind = 'voice_recording' "
+      'AND revision_id IN (SELECT value FROM json_each(?));',
+      [Variable<String>(jsonEncode(ids))],
+    );
+  }
+
+  /// Saved voice recording URIs in subagent conversations that are removed
+  /// together with [messageIds] of [conversationId].
+  Future<Set<String>> voiceRecordingUrisForSubagentMessages(
+    String conversationId,
+    Iterable<String> messageIds,
+  ) async {
+    final ids = messageIds.toSet().toList(growable: false);
+    if (ids.isEmpty) return <String>{};
+    return _voiceRecordingUrisForPayloads(
+      '''
+SELECT DISTINCT p.payload FROM message_part_rows p
+WHERE p.kind = 'voice_recording' AND p.conversation_id IN (
+  SELECT c.id FROM conversation_rows c
+  WHERE json_extract(
+      CASE WHEN json_valid(c.extras_json) THEN c.extras_json ELSE '{}' END,
+      '\$.subagent.parent'
+    ) = ?
+    AND json_extract(
+      CASE WHEN json_valid(c.extras_json) THEN c.extras_json ELSE '{}' END,
+      '\$.subagent.message'
+    ) IN (SELECT value FROM json_each(?))
+);
+''',
+      [Variable<String>(conversationId), Variable<String>(jsonEncode(ids))],
+    );
+  }
+
+  /// Subset of [uris] still referenced by any persisted voice recording part.
+  Future<Set<String>> referencedVoiceRecordingUris(
+    Iterable<String> uris,
+  ) async {
+    final list = uris.toSet().toList(growable: false);
+    if (list.isEmpty) return <String>{};
+    final rows = await _db
+        .customSelect(
+          "SELECT DISTINCT json_extract(payload, '\$.uri') AS uri "
+          'FROM message_part_rows '
+          "WHERE kind = 'voice_recording' AND json_valid(payload) "
+          "AND json_extract(payload, '\$.uri') IN (SELECT value FROM json_each(?));",
+          variables: [Variable<String>(jsonEncode(list))],
+        )
+        .get();
+    return <String>{
+      for (final row in rows)
+        if (row.read<String?>('uri') case final uri? when uri.isNotEmpty) uri,
+    };
+  }
 
   /// Deletes [id] and records a tombstone in the same transaction so a future
   /// sync can propagate the deletion to other devices.

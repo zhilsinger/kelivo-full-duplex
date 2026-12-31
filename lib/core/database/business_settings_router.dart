@@ -8,6 +8,7 @@ import '../models/provider_balance_refresh_interval.dart';
 import '../models/provider_quota_source.dart';
 import '../models/world_book_grouping.dart';
 import 'business_data.dart';
+import '../services/voice/voice_recording_settings.dart';
 
 enum BusinessKeyDisposition {
   entity,
@@ -50,6 +51,13 @@ final class BusinessKeyRegistry {
   static const desktopShowWindowPinButtonKey =
       'desktop_show_window_pin_button_v1';
   static const codeFontSizeKey = 'display_code_font_size_v1';
+  // Full-duplex voice call UI preferences (progress display + selected avatar).
+  static const voiceProgressModeKey = 'voice_progress_mode_v1';
+  static const voiceProgressDelayKey = 'voice_progress_delay_v1';
+  static const voiceAvatarKey = 'voice_avatar_v1';
+  // Saved voice input clips for replay (local WAV per user message).
+  static const saveVoiceRecordingsKey =
+      VoiceRecordingSettings.saveVoiceRecordingsKey;
   // The macOS AppDelegate reads this device preference at launch.
   static const macosDockIconFollowsAppearanceKey =
       'macos_dock_icon_follows_appearance_v1';
@@ -106,6 +114,10 @@ final class BusinessKeyRegistry {
     creationAutoTitleKey,
     creationTopicViewKey,
     creationWaitGameKey,
+    voiceProgressModeKey,
+    voiceProgressDelayKey,
+    voiceAvatarKey,
+    saveVoiceRecordingsKey,
     'desktop_scheduled_tasks_v1',
     'scheduled_task_results_v1',
     'current_assistant_id_v1',

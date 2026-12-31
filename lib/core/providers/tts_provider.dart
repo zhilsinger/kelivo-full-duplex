@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/tts/tts_text_selection.dart';
+import '../services/chat/response_language.dart';
 import '../database/business_preferences.dart';
 import '../services/network/request_logger.dart';
 import '../services/tts/network_tts.dart';
@@ -196,7 +197,10 @@ class TtsProvider extends ChangeNotifier {
       _showRegenerateSpeech =
           preferences.getBool(_showRegenerateSpeechKey) ?? false;
       _engineId = preferences.getString(_engineKey);
-      _languageTag = preferences.getString(_langKey);
+      final savedLanguage = preferences.getString(_langKey)?.trim();
+      _languageTag = (savedLanguage == null || savedLanguage.isEmpty)
+          ? null
+          : savedLanguage;
       _preferredPlaybackSpeed = TtsPlaybackSpeed.normalize(
         preferences.getDouble(_playbackSpeedKey) ?? _speechRate * 2,
       );
@@ -331,26 +335,30 @@ class TtsProvider extends ChangeNotifier {
     try {
       await _tts.setVolume(1.0);
     } catch (_) {}
-    final loc = ui.PlatformDispatcher.instance.locale;
-    final defaultTag = _localeToTag(loc);
     try {
       if (_engineId != null && _engineId!.isNotEmpty) {
         try {
           await _tts.setEngine(_engineId!);
         } catch (_) {}
       }
-      final tag = (_languageTag == null || _languageTag!.isEmpty)
-          ? defaultTag
-          : _languageTag!;
+      final tag = _preferredSystemLanguageTag();
       final res = await _tts.isLanguageAvailable(tag);
       if (res == true) {
         await _tts.setLanguage(tag);
       } else {
-        final zh = loc.languageCode.toLowerCase().startsWith('zh');
-        final fb = zh ? 'zh-CN' : 'en-US';
-        final ok = await _tts.isLanguageAvailable(fb);
-        if (ok == true) {
-          await _tts.setLanguage(fb);
+        final languageOnly = tag.split('-').first;
+        final okLanguage = await _tts.isLanguageAvailable(languageOnly);
+        if (okLanguage == true) {
+          await _tts.setLanguage(languageOnly);
+        } else {
+          final zh =
+              tag.toLowerCase().startsWith('zh') ||
+              tag.toLowerCase().startsWith('cmn');
+          final fb = zh ? 'zh-CN' : 'en-US';
+          final ok = await _tts.isLanguageAvailable(fb);
+          if (ok == true) {
+            await _tts.setLanguage(fb);
+          }
         }
       }
     } catch (_) {}
@@ -494,11 +502,23 @@ class TtsProvider extends ChangeNotifier {
   }
 
   Future<void> setLanguageTag(String tag) async {
-    _languageTag = tag;
-    await preferences.setString(_langKey, tag);
+    final normalized = tag.trim();
+    if (normalized.isEmpty) {
+      await clearLanguageTag();
+      return;
+    }
+    _languageTag = normalized;
+    await preferences.setString(_langKey, normalized);
     try {
-      await _tts.setLanguage(tag);
+      await _tts.setLanguage(normalized);
     } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> clearLanguageTag() async {
+    _languageTag = null;
+    await preferences.setString(_langKey, '');
+    await _applyConfig();
     notifyListeners();
   }
 
@@ -512,6 +532,7 @@ class TtsProvider extends ChangeNotifier {
     bool flush = true,
     bool waitForCompletion = true,
     bool plainText = false,
+    String? expectedLanguage,
   }) async {
     if (!_initialized) return;
     final selected = await _getSelectedNetworkService();
@@ -530,6 +551,7 @@ class TtsProvider extends ChangeNotifier {
         flush: flush,
         waitForCompletion: waitForCompletion,
         plainText: plainText,
+        expectedLanguage: expectedLanguage,
       );
     }
     return _speakQueued(
@@ -537,6 +559,7 @@ class TtsProvider extends ChangeNotifier {
       flush: flush,
       waitForCompletion: waitForCompletion,
       plainText: plainText,
+      expectedLanguage: expectedLanguage,
     );
   }
 
@@ -571,10 +594,19 @@ class TtsProvider extends ChangeNotifier {
     bool flush = true,
     bool waitForCompletion = true,
     bool plainText = false,
+    String? expectedLanguage,
   }) async {
     final content = (plainText ? text : TtsTextSelection.stripMarkdown(text))
         .trim();
     if (content.isEmpty) return;
+    // Never speak relay/provider notices, and never speak a Chinese reply
+    // when the turn target language is non-Chinese.
+    if (!ResponseLanguagePolicy.maySpeak(
+      content,
+      targetLanguage: expectedLanguage,
+    )) {
+      return;
+    }
     final session = ++_sessionId;
     _systemUtterance = null;
     _submittedSystemSpeed = null;
@@ -1586,6 +1618,24 @@ class TtsProvider extends ChangeNotifier {
     final country = l.countryCode;
     if (country != null && country.isNotEmpty) return '$lang-$country';
     return lang;
+  }
+
+  /// An explicit TTS language wins. Otherwise use the app's explicit UI
+  /// language when set, and only then the system locale. This keeps a
+  /// Chinese system locale from overriding an English app.
+  String _preferredSystemLanguageTag() {
+    final explicit = (_languageTag ?? '').trim();
+    if (explicit.isNotEmpty) return explicit;
+    final appLocale = preferences.getString('app_locale_v1')?.trim();
+    if (appLocale != null && appLocale.isNotEmpty && appLocale != 'system') {
+      final tag = appLocale.replaceAll('_', '-');
+      if (tag.toLowerCase().startsWith('zh-')) {
+        // zh_Hant has no region; Chinese TTS engines use zh-CN/zh-TW tags.
+        if (tag == 'zh-Hant') return 'zh-TW';
+      }
+      return tag;
+    }
+    return _localeToTag(ui.PlatformDispatcher.instance.locale);
   }
 
   Future<void> _playAudioBytes(Uint8List bytes, {String? mime}) async {

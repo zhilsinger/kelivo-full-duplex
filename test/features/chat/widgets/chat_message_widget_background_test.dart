@@ -108,6 +108,7 @@ class _RecordingTtsProvider extends TtsProvider {
     bool flush = true,
     bool waitForCompletion = true,
     bool plainText = false,
+    String? expectedLanguage,
   }) async {
     spokenTexts.add(text);
   }

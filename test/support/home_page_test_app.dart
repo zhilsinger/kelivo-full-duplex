@@ -81,6 +81,7 @@ Future<SettingsProvider> pumpHomePage(
   required Widget home,
   required Future<void> Function(ChatService chat, String? assistantId) seed,
   bool withCreation = false,
+  bool waitForMessages = true,
 }) async {
   late BusinessTestHarness harness;
   late Directory root;
@@ -188,7 +189,9 @@ Future<SettingsProvider> pumpHomePage(
   );
   await pumpHomeUntil(tester, () {
     final list = tester.widget<MessageListView>(find.byType(MessageListView));
-    return list.messages.isNotEmpty && !list.isLoadingWindow;
+    return waitForMessages
+        ? list.messages.isNotEmpty && !list.isLoadingWindow
+        : !list.isLoadingWindow;
   });
   return settings;
 }

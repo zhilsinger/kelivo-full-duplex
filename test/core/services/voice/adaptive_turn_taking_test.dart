@@ -628,7 +628,7 @@ void main() {
           adaptiveTurnModel: model,
           config: const FullDuplexVoiceConfig(
             tickInterval: Duration(milliseconds: 10),
-            endpointSilence: Duration(milliseconds: 40),
+            endpointSilence: Duration(milliseconds: 100),
             extendedEndpointSilence: Duration(milliseconds: 400),
             bargeInFrames: 2,
             bargeInThreshold: 0.5,
@@ -641,19 +641,25 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(engine.adaptiveTurnTakingActive, isTrue);
         bridge.levelController.add(0.4);
-        await Future<void>.delayed(const Duration(milliseconds: 140));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
         await speechStarted.future.timeout(const Duration(seconds: 2));
         expect(engine.state, FullDuplexVoiceState.speaking);
 
         // Model advertises BACKCHANNEL, but barge-in is level-driven and must
-        // still interrupt immediately.
+        // still interrupt immediately (TTS stops now; reply cancel is deferred
+        // until the interrupting utterance is accepted).
         bridge.levelController.add(0.8);
         bridge.levelController.add(0.8);
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
         expect(stopSpeechCalls, 1);
         expect(bridge.clearPlaybackCalls, 1);
-        expect(cancelReplyCalls, 1);
+        expect(cancelReplyCalls, 0);
         expect(spoken, <String>['A long assistant answer.']);
+
+        // The interrupting utterance is accepted as a real turn ~100 ms later,
+        // preserving legitimate barge-in cancellation.
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+        expect(cancelReplyCalls, 1);
 
         speechGate.complete();
         await Future<void>.delayed(const Duration(milliseconds: 30));

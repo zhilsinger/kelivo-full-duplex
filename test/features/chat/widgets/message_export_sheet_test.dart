@@ -6,9 +6,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as image_lib;
 
 import 'package:Kelivo/core/models/chat_message.dart';
+import 'package:Kelivo/core/models/conversation.dart';
 import 'package:Kelivo/core/models/message_part.dart';
 import 'package:Kelivo/features/chat/widgets/message_export_sheet.dart';
+import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:Kelivo/utils/mcp_structured_image.dart';
+
+import '../../../support/provider_notice_fixtures.dart';
 
 Uint8List _solidPng({
   required int width,
@@ -1131,5 +1135,31 @@ void main() {
     expect(exported, contains('[shot]'));
     expect(exported, contains('caption'));
     expect(exported, contains('![]('));
+  });
+  test('export titles replace provider notices with the localized default', () {
+    final en = lookupAppLocalizations(const Locale('en'));
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    expect(
+      resolveExportChatTitle(Conversation(id: 'c', title: 'Weekly plan'), en),
+      'Weekly plan',
+    );
+    expect(
+      resolveExportChatTitle(
+        Conversation(id: 'c', title: seanAiQuotaNoticeMarkdown),
+        en,
+      ),
+      en.messageExportSheetDefaultTitle,
+    );
+    expect(
+      resolveExportChatTitle(
+        Conversation(id: 'c', title: seanAiQuotaNoticeHeader),
+        zh,
+      ),
+      zh.messageExportSheetDefaultTitle,
+    );
+    expect(
+      resolveExportChatTitle(Conversation(id: 'c', title: ''), en),
+      en.messageExportSheetDefaultTitle,
+    );
   });
 }

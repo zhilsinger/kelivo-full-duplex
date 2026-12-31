@@ -5,6 +5,7 @@ import 'package:audioplayers_platform_interface/audioplayers_platform_interface.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:Kelivo/core/services/voice/full_duplex_call_state.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:Kelivo/shared/widgets/audio_clip_player.dart';
 
@@ -23,8 +24,10 @@ void main() {
 
   setUp(() {
     platform.calls.clear();
+    platform.audioContexts.clear();
     platform.sourceGates.clear();
   });
+  tearDown(() => fullDuplexCallActive.value = false);
 
   Future<void> settle() => Future<void>.delayed(Duration.zero);
 
@@ -217,6 +220,37 @@ void main() {
 
     await playback.toggle(owner: owner, path: '/tmp/a.wav');
     expect(platform.resumed, ['/tmp/a.wav']);
+    await playback.stopFor(owner);
+  });
+
+  test(
+    'clip playback routes through voice communication during a call',
+    () async {
+      fullDuplexCallActive.value = true;
+      final owner = Object();
+      await playback.toggle(owner: owner, path: '/tmp/a.wav');
+
+      final context = platform.audioContexts.values.single;
+      expect(context.android.usageType, AndroidUsageType.voiceCommunication);
+      expect(context.android.contentType, AndroidContentType.speech);
+      expect(context.android.audioMode, AndroidAudioMode.inCommunication);
+      await playback.stopFor(owner);
+    },
+  );
+
+  test('clip playback keeps the media route outside a call', () async {
+    final owner = Object();
+    await playback.toggle(owner: owner, path: '/tmp/a.wav');
+    expect(platform.audioContexts, isEmpty);
+    await playback.stopFor(owner);
+  });
+
+  test('stopAll stops the active clip for any owner', () async {
+    final owner = Object();
+    await playback.toggle(owner: owner, path: '/tmp/a.wav');
+    expect(playback.status.value?.playing, isTrue);
+    await playback.stopAll();
+    expect(playback.status.value, isNull);
     await playback.stopFor(owner);
   });
 }

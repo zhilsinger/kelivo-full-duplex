@@ -3157,6 +3157,172 @@ void main() {
     );
     expect(otherAssistant.id, isNot(first.id));
   });
+
+  test(
+    'a voice-style send without composer submission retires the new-entry seed',
+    () async {
+      final chat = createService();
+      await chat.init();
+      final conversation = await chat.createDraftConversation(
+        assistantId: 'a',
+        reuseNewEntry: true,
+      );
+      final drafts = chat.composerDrafts!;
+      await drafts.load(conversation.id);
+      drafts.setInput(
+        conversation.id,
+        const ComposerDraftInput(text: 'typed but not sent'),
+      );
+      await drafts.flush();
+      // Full-duplex voice and suggestion sends call beginSendGeneration
+      // without a DraftSubmission.
+      await chat.beginSendGeneration(
+        conversationId: conversation.id,
+        userParts: [TextPart('voice turn')],
+        modelId: 'model',
+        providerId: 'provider',
+      );
+      expect(drafts.newEntry('a'), isNull);
+      expect(drafts.isNewEntry(conversation.id), isFalse);
+
+      final next = await chat.createDraftConversation(
+        assistantId: 'a',
+        reuseNewEntry: true,
+      );
+      expect(next.id, isNot(conversation.id));
+      expect(drafts.newEntry('a')?.id, next.id);
+      expect(
+        (await drafts.load(conversation.id)).compose.text,
+        'typed but not sent',
+      );
+
+      await chat.close();
+      services.remove(chat);
+      final restarted = createService();
+      await restarted.init();
+      expect(restarted.composerDrafts!.newEntry('a')?.id, next.id);
+      expect(
+        (await restarted.loadMessages(
+          conversation.id,
+        )).where((message) => message.role == 'user'),
+        hasLength(1),
+      );
+      final reused = await restarted.createDraftConversation(
+        assistantId: 'a',
+        reuseNewEntry: true,
+      );
+      expect(reused.id, next.id);
+      expect(reused.id, isNot(conversation.id));
+    },
+  );
+
+  test(
+    'a stale new-entry seed already holding a model turn is retired, not reused',
+    () async {
+      final chat = createService();
+      await chat.init();
+      final conversation = await chat.createDraftConversation(
+        assistantId: 'a',
+        reuseNewEntry: true,
+      );
+      await chat.addMessage(
+        conversationId: conversation.id,
+        role: 'user',
+        content: 'persisted user turn',
+      );
+      await chat.addMessage(
+        conversationId: conversation.id,
+        role: 'assistant',
+        content: 'persisted reply',
+        modelId: 'model',
+        providerId: 'provider',
+      );
+      // Simulate an earlier build leaving the persisted conversation in the
+      // reusable new-entry slot.
+      final stale = chat.getConversation(conversation.id)!;
+      chat.composerDrafts!.registerNewEntry(stale);
+      await chat.composerDrafts!.flush();
+      await chat.close();
+      services.remove(chat);
+
+      final restarted = createService();
+      await restarted.init();
+      expect(restarted.composerDrafts!.newEntry('a')?.id, conversation.id);
+      final next = await restarted.createDraftConversation(
+        assistantId: 'a',
+        reuseNewEntry: true,
+      );
+      expect(next.id, isNot(conversation.id));
+      expect(restarted.composerDrafts!.newEntry('a')?.id, next.id);
+      expect(await restarted.resolveMessageCount(conversation.id), 2);
+      await restarted.close();
+      services.remove(restarted);
+
+      final reopened = createService();
+      await reopened.init();
+      expect(reopened.composerDrafts!.newEntry('a')?.id, next.id);
+      final afterReopen = await reopened.createDraftConversation(
+        assistantId: 'a',
+        reuseNewEntry: true,
+      );
+      expect(afterReopen.id, next.id);
+    },
+  );
+
+  test(
+    'preset-only new entries keep their identity and unsent draft',
+    () async {
+      final chat = createService();
+      await chat.init();
+      final conversation = await chat.createDraftConversation(
+        assistantId: 'a',
+        reuseNewEntry: true,
+      );
+      await chat.addMessage(
+        conversationId: conversation.id,
+        role: 'assistant',
+        content: 'Welcome preset',
+      );
+      final drafts = chat.composerDrafts!;
+      await drafts.load(conversation.id);
+      drafts.setInput(
+        conversation.id,
+        const ComposerDraftInput(text: 'unsent draft'),
+      );
+      await drafts.flush();
+      await chat.close();
+      services.remove(chat);
+
+      final restarted = createService();
+      await restarted.init();
+      final reused = await restarted.createDraftConversation(
+        assistantId: 'a',
+        reuseNewEntry: true,
+      );
+      expect(reused.id, conversation.id);
+      expect(
+        (await restarted.composerDrafts!.load(conversation.id)).compose.text,
+        'unsent draft',
+      );
+      expect(
+        (await restarted.loadMessages(conversation.id)).single.content,
+        'Welcome preset',
+      );
+    },
+  );
+
+  test('explicit New Chat discards an active temporary conversation', () async {
+    final chat = createService();
+    await chat.init();
+    final temporary = await chat.createDraftConversation(temporary: true);
+    expect(chat.currentConversationId, temporary.id);
+    final next = await chat.createDraftConversation(reuseNewEntry: true);
+    expect(next.id, isNot(temporary.id));
+    expect(chat.isTemporaryConversation(next.id), isFalse);
+    expect(chat.currentConversationId, next.id);
+    expect(chat.getConversation(temporary.id), isNull);
+  });
+
   test(
     'restart removes an interrupted public copy but keeps its recoverable source',
     () async {

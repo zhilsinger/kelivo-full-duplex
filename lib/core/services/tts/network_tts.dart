@@ -174,8 +174,8 @@ abstract class TtsServiceOptions {
           name: name.isEmpty ? 'Azure TTS' : name,
           apiKey: (json['apiKey'] ?? '').toString(),
           baseUrl: (json['baseUrl'] ?? '').toString(),
-          language: (json['language'] ?? 'zh-CN').toString(),
-          voice: (json['voice'] ?? 'zh-CN-XiaoxiaoNeural').toString(),
+          language: (json['language'] ?? 'en-US').toString(),
+          voice: (json['voice'] ?? 'en-US-JennyNeural').toString(),
         );
       case 'minimax':
         return MiniMaxTtsOptions(

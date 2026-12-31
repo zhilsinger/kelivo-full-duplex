@@ -11,7 +11,7 @@ abstract final class AttachmentLookupIndex {
   static const _body = 'CAST(payload AS BLOB)';
   static const parts =
       """
-    kind IN ('image','file')
+    kind IN ('image','file','voice_recording')
     OR (kind='tool_call' AND (instr($_body,x'2f') OR instr($_body,x'5c') OR instr($_body,x'26')))
     OR (kind='text' AND (instr($_body,CAST('](' AS BLOB)) OR instr($_body,CAST(']:' AS BLOB))
         OR instr($_body,CAST('<' AS BLOB))))""";
@@ -92,7 +92,7 @@ abstract final class AttachmentLookupIndex {
 
   static final _partKey =
       """
-    CASE WHEN kind IN ('image','file') AND json_valid(payload) THEN CASE
+    CASE WHEN kind IN ('image','file','voice_recording') AND json_valid(payload) THEN CASE
       WHEN $_uri GLOB 'data:*' OR $_uri GLOB 'http:*' OR $_uri GLOB 'https:*'
         OR $_uri IN ('kelivo:deleted-image','kelivo:deleted-file') THEN NULL
       WHEN ${_simplePath(_uri)} THEN ${_pathKey(_uri)}

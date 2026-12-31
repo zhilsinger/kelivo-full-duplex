@@ -8,7 +8,9 @@ import '../features/provider/widgets/avatar_input_dialog.dart';
 import '../core/utils/provider_url.dart';
 import '../features/provider/utils/provider_model_search.dart';
 import '../features/provider/utils/provider_test_failure.dart';
+
 import 'package:collection/collection.dart' show DeepCollectionEquality;
+
 import '../features/provider/widgets/provider_test_details.dart';
 import '../features/provider/widgets/model_protocol.dart';
 import '../features/provider/utils/provider_url_editor.dart';
@@ -23,6 +25,7 @@ import 'desktop_window_controller.dart';
 import '../features/provider/widgets/oauth_connection_info.dart';
 import '../features/provider/widgets/oauth_model_switch.dart';
 import '../features/provider/pages/oauth_provider_detail_page.dart';
+
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, listEquals;
 import 'package:flutter/material.dart';
@@ -30,6 +33,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+
 import 'dart:convert';
 import 'dart:ui' as ui;
 
@@ -64,7 +68,9 @@ import '../features/assistant/widgets/assistant_copy_dialog.dart';
 import '../features/home/controllers/chat_actions.dart' show ChatActions;
 import '../core/models/assistant.dart';
 import '../shared/widgets/avatar_image.dart';
+
 import 'dart:io' show Directory, File, Platform;
+
 import '../utils/app_directories.dart';
 import 'add_provider_dialog.dart' show showDesktopAddProviderDialog;
 import 'import_provider_dialog.dart' show showDesktopImportProviderDialog;
@@ -74,10 +80,14 @@ import 'model_spec_edit_dialog.dart'
 // Use the unified model selector (desktop dialog on desktop platforms)
 import '../features/model/widgets/model_select_sheet.dart'
     show showModelSelector;
+
 import 'dart:async';
+
 import '../shared/widgets/model_tag_wrap.dart';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
+
 import 'desktop_context_menu.dart';
 import 'desktop_settings_navigation_bus.dart';
 import '../features/settings/pages/settings_search_page.dart';
@@ -99,18 +109,22 @@ import 'setting/instruction_injection_pane.dart';
 import 'setting/world_book_pane.dart';
 import 'setting/backup_pane.dart';
 import 'setting/scheduled_tasks_pane.dart';
+
 import 'package:lucide_icons_flutter/lucide_icons.dart' show LucideIcons;
+
 import 'setting/hotkeys_pane.dart';
 import 'setting/network_proxy_pane.dart';
 import 'setting/auto_retry_pane.dart';
 import 'setting/about_pane.dart';
 import 'setting/stats_pane.dart';
 import 'setting/token_usage_settings.dart';
+
 import 'package:system_fonts/system_fonts.dart';
 import 'package:flutter/gestures.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:super_clipboard/super_clipboard.dart';
+
 import '../features/provider/widgets/provider_avatar.dart';
 import '../features/provider/widgets/provider_balance_badge.dart';
 import '../features/provider/pages/provider_balance_page.dart';
@@ -119,7 +133,9 @@ import '../features/provider/widgets/share_provider_sheet.dart'
     show encodeProviderConfig;
 import '../utils/clipboard_images.dart';
 import '../utils/provider_grouping_logic.dart';
+
 import 'package:Kelivo/theme/app_semantic_colors.dart';
+
 import '../theme/custom_theme.dart';
 import '../features/settings/widgets/custom_theme_widgets.dart';
 import '../features/settings/pages/message_style_settings_page.dart';
@@ -494,7 +510,7 @@ class _SettingsMenu extends StatelessWidget {
         l10n.settingsPageWorldBook,
       ),
       (_SettingsMenuItem.memory, lucide.Lucide.Brain, l10n.settingsPageMemory),
-      (_SettingsMenuItem.tts, lucide.Lucide.Volume2, l10n.settingsPageTts),
+      (_SettingsMenuItem.tts, lucide.Lucide.Volume2, l10n.ttsServicesPageTitle),
       (
         _SettingsMenuItem.networkProxy,
         lucide.Lucide.EthernetPort,

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../l10n/app_localizations.dart';
 
 class ConversationTitleBuilder extends StatelessWidget {
@@ -27,7 +28,7 @@ class ConversationTitleBuilder extends StatelessWidget {
     if (isTemporary) return builder(context, l10n.temporaryChatTitle);
     return builder(
       context,
-      title == null || title.trim().isEmpty ? l10n.titleForLocale : title,
+      ConversationTitlePolicy.displayTitle(title, l10n.titleForLocale),
     );
   }
 }

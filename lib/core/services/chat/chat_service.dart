@@ -16,7 +16,9 @@ import '../../utils/conversation_fork_title.dart';
 import '../../models/quote_ref.dart';
 import '../../../features/intelligent_ui/host/ui_context_submission.dart';
 import '../../../features/intelligent_ui/models/ui_context_attachment.dart';
+
 import 'package:Kelivo/core/models/tool_permission_mode.dart';
+
 import '../../models/composer_draft.dart';
 import '../../../features/intelligent_ui/storage/ui_state_transfer.dart';
 import '../../../features/intelligent_ui/runtime/ui_surface_state.dart';
@@ -24,6 +26,7 @@ import '../../database/composer_draft_store.dart';
 import '../../models/conversation_prompt_settings.dart';
 import '../world_book_activation.dart';
 import '../../../utils/utf16_safe_cut.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -34,6 +37,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
+
 import '../../database/app_database.dart';
 import '../../database/business_data.dart';
 import '../../database/business_repository.dart';
@@ -52,6 +56,7 @@ import '../../models/context_operation.dart';
 import '../../models/context_operation_summary.dart';
 import '../../models/compress_context_options.dart';
 import 'context_compression_service.dart';
+import 'conversation_title_policy.dart';
 import '../memory/memory_block_builder.dart';
 import '../memory/memory_profile_history.dart';
 import '../logging/log_payload_elider.dart';
@@ -70,6 +75,7 @@ import '../../../utils/app_directories.dart';
 import '../mcp/mcp_image_snapshot.dart';
 import '../storage/storage_attachment_usage.dart';
 import '../storage/attachment_file_lock.dart';
+import '../voice/voice_recording_store.dart';
 import '../workspace/workspace_session_sync.dart'
     show deleteSessionAttachmentCopies;
 
@@ -703,6 +709,7 @@ class ChatService extends ChangeNotifier {
     _contextStartIndices.clear();
     _contextStateVersions.clear();
     final conversations = await _repo.getAllConversationSummaries();
+    await _repairProviderNoticeLabels(conversations);
     _toolEventsCache.clear();
     _providerArtifactsCache.clear();
     _messageOrderIds.clear();
@@ -721,6 +728,66 @@ class ChatService extends ChangeNotifier {
     _resetContextPreviewCaches(notify: true);
     _bumpConversationListRevision();
     if (_initialized) _scheduleArchiveCleanup();
+  }
+
+  /// Repairs titles, summaries and suggestions that an earlier build stored
+  /// from a provider quota notice returned as HTTP 200 utility output.
+  ///
+  /// Valid labels are never touched. A dirty title is replaced with text
+  /// derived from the first valid user message, or cleared so the UI shows its
+  /// localized default. Dirty summaries are cleared and dirty suggestions are
+  /// dropped.
+  Future<void> _repairProviderNoticeLabels(
+    List<Conversation> conversations,
+  ) async {
+    for (final conversation in conversations) {
+      final dirtyTitle = ConversationTitlePolicy.isProviderNotice(
+        conversation.title,
+      );
+      final dirtySummary = ConversationTitlePolicy.isProviderNotice(
+        conversation.summary,
+      );
+      final dirtySuggestions = conversation.chatSuggestions.any(
+        ConversationTitlePolicy.isProviderNotice,
+      );
+      if (!dirtyTitle && !dirtySummary && !dirtySuggestions) continue;
+      if (dirtyTitle) {
+        conversation.title =
+            await _fallbackTitleFromUserMessages(conversation.id) ?? '';
+      }
+      if (dirtySummary) conversation.summary = null;
+      if (dirtySuggestions) {
+        conversation.chatSuggestions = conversation.chatSuggestions
+            .map(ConversationTitlePolicy.sanitize)
+            .whereType<String>()
+            .toList();
+      }
+      try {
+        await _repo.putConversation(conversation);
+      } catch (_) {
+        // Keep the repaired in-memory labels; the next launch retries.
+      }
+    }
+  }
+
+  Future<String?> _fallbackTitleFromUserMessages(String conversationId) async {
+    try {
+      final messages = await _repo.getMessagesRange(
+        conversationId,
+        start: 0,
+        limit: 24,
+      );
+      for (final message in messages) {
+        if (message.role != 'user') continue;
+        final candidate = ConversationTitlePolicy.deriveFromMessage(
+          message.content,
+        );
+        if (candidate != null) return candidate;
+      }
+    } catch (_) {
+      // Fall back to the neutral default title shown by the UI.
+    }
+    return null;
   }
 
   /// Returns a known in-memory count, or resolves once via the per-conversation
@@ -2470,9 +2537,19 @@ class ChatService extends ChangeNotifier {
   }) async {
     if (!_initialized) await init();
     _discardTemporaryConversation(_currentConversationId);
-    final existing = temporary || !reuseNewEntry
+    var existing = temporary || !reuseNewEntry
         ? null
         : _repo.composerDrafts.newEntry(assistantId);
+    // A seed that already persisted a real model turn is no longer a blank
+    // new chat (for example a stale seed left by an earlier build). Retire it
+    // so explicit New Chat creates a fresh entry instead of re-selecting the
+    // current conversation. Preset-only entries stay reusable.
+    if (existing != null &&
+        !isArchived(existing.id) &&
+        await _repo.composerDrafts.hasPersistedTurn(existing.id)) {
+      await _repo.composerDrafts.retireNewEntry(existing.id);
+      existing = null;
+    }
     // Preset messages can persist a new entry before its first user send.
     // Keep its draft with the archived chat, not with the next blank chat.
     if (existing != null && !isArchived(existing.id)) {
@@ -2503,20 +2580,111 @@ class ChatService extends ChangeNotifier {
     return conversation;
   }
 
+  static const VoiceRecordingStore _voiceRecordingStore = VoiceRecordingStore();
+
+  Set<String> _voiceRecordingUrisFromMessages(
+    Iterable<ChatMessage> messages,
+  ) => {
+    for (final message in messages)
+      for (final part in message.parts)
+        if (part is VoiceRecordingPart && part.uri.trim().isNotEmpty) part.uri,
+  };
+
+  Set<String> _cachedVoiceRecordingUris(String conversationId) =>
+      _voiceRecordingUrisFromMessages(
+        _messagesCache[conversationId] ?? const <ChatMessage>[],
+      );
+
+  Set<String> _conversationTreeIds(String rootId) {
+    final ids = <String>{rootId};
+    final queue = <String>[rootId];
+    while (queue.isNotEmpty) {
+      final current = queue.removeLast();
+      for (final child in subtasksFor(current)) {
+        if (ids.add(child.id)) queue.add(child.id);
+      }
+    }
+    return ids;
+  }
+
+  Future<Set<String>> _persistedVoiceRecordingUrisForConversations(
+    Iterable<String> conversationIds,
+  ) async {
+    final repo = chatRepositoryOrNull;
+    if (repo == null) return <String>{};
+    try {
+      return await repo.voiceRecordingUrisForConversations(conversationIds);
+    } catch (error) {
+      debugPrint(
+        '[ChatService] Failed to query conversation voice recordings: $error',
+      );
+      return <String>{};
+    }
+  }
+
+  Future<Set<String>> _persistedVoiceRecordingUrisForMessages(
+    Iterable<String> messageIds, {
+    String? conversationId,
+  }) async {
+    final repo = chatRepositoryOrNull;
+    if (repo == null) return <String>{};
+    try {
+      final uris = await repo.voiceRecordingUrisForMessages(messageIds);
+      if (conversationId != null) {
+        uris.addAll(
+          await repo.voiceRecordingUrisForSubagentMessages(
+            conversationId,
+            messageIds,
+          ),
+        );
+      }
+      return uris;
+    } catch (error) {
+      debugPrint(
+        '[ChatService] Failed to query message voice recordings: $error',
+      );
+      return <String>{};
+    }
+  }
+
+  /// Deletes [candidates] unless another persisted voice recording part still
+  /// references the same file (forks and duplicates share the clip).
+  Future<void> _deleteVoiceRecordingUris(Iterable<String> candidates) async {
+    final uris = candidates.where((uri) => uri.trim().isNotEmpty).toSet();
+    if (uris.isEmpty) return;
+    final repo = chatRepositoryOrNull;
+    if (repo == null) return;
+    try {
+      final referenced = await repo.referencedVoiceRecordingUris(uris);
+      final unreferenced = uris.difference(referenced);
+      if (unreferenced.isNotEmpty) {
+        await _voiceRecordingStore.deleteUris(unreferenced);
+      }
+    } catch (error) {
+      debugPrint('[ChatService] Failed to delete voice recordings: $error');
+    }
+  }
+
   void _rememberDiscardedTemporaryConversation(String id) {
     _discardedTemporaryConversationIds.add(id);
     final messages = _messagesCache[id] ?? const <ChatMessage>[];
     _discardedTemporaryMessageIds.addAll(messages.map((message) => message.id));
   }
 
-  void _discardTemporaryConversation(
+  Set<String> _discardTemporaryConversation(
     String? id, {
     bool alreadyStopping = false,
+    bool cleanupRecordings = true,
   }) {
-    if (id == null || !_temporaryConversationIds.remove(id)) return;
+    final recordingUris = <String>{};
+    if (id == null || !_temporaryConversationIds.remove(id)) {
+      return recordingUris;
+    }
     if (!alreadyStopping) unawaited(beforeRemovingSubtask?.call(id));
     for (final child in subtasksFor(id)) {
-      _discardTemporaryConversation(child.id);
+      recordingUris.addAll(
+        _discardTemporaryConversation(child.id, cleanupRecordings: false),
+      );
     }
     _invalidateSubtaskIndex();
     _temporaryImageSettings.remove(id);
@@ -2528,6 +2696,7 @@ class ChatService extends ChangeNotifier {
       _repo.composerDrafts.removePrivateDirectory(id).catchError((Object _) {}),
     );
     final messages = _messagesCache[id] ?? const <ChatMessage>[];
+    recordingUris.addAll(_voiceRecordingUrisFromMessages(messages));
     for (final message in messages) {
       _temporaryToolEvents.remove(message.id);
       _temporaryProviderArtifacts.remove(message.id);
@@ -2538,6 +2707,10 @@ class ChatService extends ChangeNotifier {
       _currentConversationId = null;
     }
     _scheduleDueAssetMaintenance();
+    if (cleanupRecordings && recordingUris.isNotEmpty) {
+      unawaited(_deleteVoiceRecordingUris(recordingUris));
+    }
+    return recordingUris;
   }
 
   // Await only storage initialization, even when restoring the home UI failed.
@@ -2556,7 +2729,17 @@ class ChatService extends ChangeNotifier {
     if (_initialized) {
       await deleteConversation(id);
     } else {
-      await _existingRepository!.deleteConversation(id);
+      final repo = _existingRepository!;
+      final uris = <String>{};
+      try {
+        uris.addAll(await repo.voiceRecordingUrisForConversations([id]));
+      } catch (error) {
+        debugPrint(
+          '[ChatService] Failed to query recovery voice recordings: $error',
+        );
+      }
+      await repo.deleteConversation(id);
+      if (uris.isNotEmpty) await _deleteVoiceRecordingUris(uris);
     }
   }
 
@@ -2593,15 +2776,21 @@ class ChatService extends ChangeNotifier {
     if (!_draftConversations.containsKey(id)) return false;
     if (isTemporaryConversation(id)) {
       final stopped = beforeRemovingSubtask?.call(id);
-      _discardTemporaryConversation(id, alreadyStopping: true);
+      final recordingUris = _discardTemporaryConversation(
+        id,
+        alreadyStopping: true,
+        cleanupRecordings: false,
+      );
       await stopped;
       await _repo.composerDrafts.delete(id);
+      await _deleteVoiceRecordingUris(recordingUris);
       return true;
     }
 
     await _repo.composerDrafts.delete(id);
     _draftConversations.remove(id);
     final messages = _messagesCache[id] ?? const <ChatMessage>[];
+    final recordingUris = _voiceRecordingUrisFromMessages(messages);
     for (final message in messages) {
       _temporaryToolEvents.remove(message.id);
       _temporaryProviderArtifacts.remove(message.id);
@@ -2611,6 +2800,7 @@ class ChatService extends ChangeNotifier {
     if (_currentConversationId == id) {
       _currentConversationId = null;
     }
+    await _deleteVoiceRecordingUris(recordingUris);
     return true;
   }
 
@@ -2625,11 +2815,19 @@ class ChatService extends ChangeNotifier {
     await beforeRemovingSubtask?.call(id);
     final children =
         archive?.childIds ?? subtasksFor(id).map((child) => child.id);
+    final recordingUris = <String>{
+      for (final treeId in _conversationTreeIds(id))
+        ..._cachedVoiceRecordingUris(treeId),
+      ...await _persistedVoiceRecordingUrisForConversations([id]),
+    };
     await _repo.deleteConversation(id, archive: archive);
     for (final child in children) {
       _forgetDeletedConversation(child);
     }
     _forgetDeletedConversation(id);
+    if (recordingUris.isNotEmpty) {
+      await _deleteVoiceRecordingUris(recordingUris);
+    }
     if (bump) _bumpConversationListRevision();
     return true;
   }
@@ -3113,7 +3311,9 @@ class ChatService extends ChangeNotifier {
 
       for (final part in message.parts) {
         final uris = switch (part) {
-          ImagePart(:final uri) || FilePart(:final uri) => [uri],
+          ImagePart(:final uri) ||
+          FilePart(:final uri) ||
+          VoiceRecordingPart(:final uri) => [uri],
           ToolCallPart() => storageToolAttachmentUris(
             jsonDecode(part.payloadJson),
             root,
@@ -3753,6 +3953,8 @@ class ChatService extends ChangeNotifier {
         (expectedTitle != null && conversation.title != expectedTitle)) {
       return;
     }
+    // A provider quota notice is service text, never a conversation title.
+    if (ConversationTitlePolicy.isProviderNotice(newTitle)) return;
     final now = DateTime.now();
     if (!_draftConversations.containsKey(id)) {
       // A read-only timeline can still be showing an unsaved legacy clear.
@@ -3784,6 +3986,7 @@ class ChatService extends ChangeNotifier {
     int messageCount,
   ) async {
     if (!_initialized) return;
+    if (ConversationTitlePolicy.isProviderNotice(summary)) return;
 
     if (_draftConversations.containsKey(id)) {
       final draft = _draftConversations[id]!;
@@ -3813,7 +4016,8 @@ class ChatService extends ChangeNotifier {
           (c) =>
               c.assistantId == assistantId &&
               c.summary != null &&
-              c.summary!.trim().isNotEmpty,
+              c.summary!.trim().isNotEmpty &&
+              !ConversationTitlePolicy.isProviderNotice(c.summary),
         )
         .toList();
   }
@@ -3891,7 +4095,9 @@ class ChatService extends ChangeNotifier {
 
     final clean = suggestions
         .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
+        .where(
+          (s) => s.isNotEmpty && !ConversationTitlePolicy.isProviderNotice(s),
+        )
         .take(3)
         .toList();
 
@@ -4314,6 +4520,11 @@ class ChatService extends ChangeNotifier {
     final conversationId = result.conversation.id;
     _draftConversations.remove(conversationId);
     _conversationsCache[conversationId] = result.conversation;
+    // A persisted user turn ends the blank new-chat entry. Clear the in-memory
+    // seed before _bumpContextRevision can re-register it as the reusable
+    // draft, so New Chat always starts fresh even when the send bypassed the
+    // composer submission path (full-duplex voice, suggestions).
+    _repo.composerDrafts.forgetNewEntry(conversationId);
     final messages = [
       if (result.userMessage case final userMessage?) userMessage,
       result.assistantMessage,
@@ -5871,12 +6082,14 @@ class ChatService extends ChangeNotifier {
       conversation?.messageIds.remove(messageId);
       conversation?.chatSuggestions = const <String>[];
       final messages = _messagesCache[message.conversationId];
+      final recordingUris = _voiceRecordingUrisFromMessages([message]);
       messages?.removeWhere((m) => m.id == messageId);
       _temporaryToolEvents.remove(messageId);
       _temporaryProviderArtifacts.remove(messageId);
       _bumpContextRevision(message.conversationId);
       await loadContextOperations(message.conversationId, refresh: true);
       notifyListeners();
+      await _deleteVoiceRecordingUris(recordingUris);
       return;
     }
     final conversation = _conversationsCache[conversationId];
@@ -5992,6 +6205,11 @@ class ChatService extends ChangeNotifier {
           )) {
         return const {};
       }
+      final recordingUris = <String>{
+        ..._voiceRecordingUrisFromMessages(
+          messages.where((message) => deletedIds.contains(message.id)),
+        ),
+      };
       final removedGroups = <String>{};
       final survivingGroups = <String>{};
       if (retainedMessageId == null) {
@@ -6043,7 +6261,9 @@ class ChatService extends ChangeNotifier {
       conversation.updatedAt = DateTime.now();
       for (final child in subtasksFor(conversationId)) {
         if (deletedIds.contains(child.subagent!['message'])) {
-          _discardTemporaryConversation(child.id);
+          recordingUris.addAll(
+            _discardTemporaryConversation(child.id, cleanupRecordings: false),
+          );
         }
       }
       for (final id in deletedIds) {
@@ -6054,9 +6274,24 @@ class ChatService extends ChangeNotifier {
       await loadContextOperations(conversationId, refresh: true);
       notifyListeners();
       await stopped;
+      await _deleteVoiceRecordingUris(recordingUris);
       return Set<String>.unmodifiable(deletedIds);
     }
     await beforeRemovingSubtask?.call(conversationId, messages: messageIds);
+    final recordingUris = <String>{
+      ..._voiceRecordingUrisFromMessages(
+        (_messagesCache[conversationId] ?? const <ChatMessage>[]).where(
+          (message) => messageIds.contains(message.id),
+        ),
+      ),
+      for (final child in subtasksFor(conversationId))
+        if (messageIds.contains(child.subagent!['message']))
+          ..._cachedVoiceRecordingUris(child.id),
+      ...await _persistedVoiceRecordingUrisForMessages(
+        messageIds,
+        conversationId: conversationId,
+      ),
+    };
     final result = await _repo.deleteMessages(
       expectedContextState: expectedContextState,
       includeMessageIds: false,
@@ -6077,6 +6312,9 @@ class ChatService extends ChangeNotifier {
       if (deletedIds.contains(child.subagent!['message'])) {
         _forgetDeletedConversation(child.id);
       }
+    }
+    if (recordingUris.isNotEmpty) {
+      await _deleteVoiceRecordingUris(recordingUris);
     }
     _messagesCache.remove(conversationId);
     _firstGroupIndicesCache.remove(conversationId);
@@ -6155,6 +6393,7 @@ class ChatService extends ChangeNotifier {
         _contextRevisions.clear();
         _compressionHistoryRevisions.clear();
         _resetContextPreviewCaches();
+        await _voiceRecordingStore.deleteAll();
         if (deleteUploads) await _deleteUploadDirectory();
         _bumpConversationListRevision();
         notifyListeners();

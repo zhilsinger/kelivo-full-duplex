@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../../icons/lucide_adapter.dart';
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../core/models/conversation.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_font_weights.dart';
@@ -54,7 +55,13 @@ class _ChatHistoryPageState extends State<ChatHistoryPage>
     final q = _searchCtrl.text.trim().toLowerCase();
     final filtered = q.isEmpty
         ? all
-        : all.where((c) => c.title.toLowerCase().contains(q)).toList();
+        : all
+              .where(
+                (c) => (ConversationTitlePolicy.sanitize(c.title) ?? '')
+                    .toLowerCase()
+                    .contains(q),
+              )
+              .toList();
     final pinned = filtered.where((c) => c.isPinned).toList();
     final others = filtered.where((c) => !c.isPinned).toList();
 
@@ -333,7 +340,12 @@ class _ChatHistoryPageState extends State<ChatHistoryPage>
                 content: Text(
                   withFavoritesDeleteNotice(
                     l10n,
-                    l10n.sideDrawerDeleteConfirmContent(c.title),
+                    l10n.sideDrawerDeleteConfirmContent(
+                      ConversationTitlePolicy.displayTitle(
+                        c.title,
+                        l10n.titleForLocale,
+                      ),
+                    ),
                     favorites,
                   ),
                 ),
@@ -361,7 +373,9 @@ class _ChatHistoryPageState extends State<ChatHistoryPage>
         if (!context.mounted) return;
         showAppSnackBar(
           context,
-          message: l10n.sideDrawerDeleteSnackbar(c.title),
+          message: l10n.sideDrawerDeleteSnackbar(
+            ConversationTitlePolicy.displayTitle(c.title, l10n.titleForLocale),
+          ),
           type: NotificationType.success,
           duration: const Duration(seconds: 3),
         );
@@ -379,6 +393,7 @@ class _ConversationCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final l10n = AppLocalizations.of(context)!;
     final bg = context.appColors.surfaceCard;
     final border = cs.outlineVariant.withValues(alpha: 0.16);
 
@@ -420,7 +435,10 @@ class _ConversationCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        conversation.title,
+                        ConversationTitlePolicy.displayTitle(
+                          conversation.title,
+                          l10n.titleForLocale,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(

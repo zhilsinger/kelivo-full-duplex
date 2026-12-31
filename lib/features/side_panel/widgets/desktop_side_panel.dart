@@ -13,6 +13,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../core/providers/hotkey_provider.dart';
 import '../../../desktop/desktop_settings_navigation_bus.dart';
 import '../../../desktop/hotkeys/chat_action_bus.dart';
@@ -272,14 +273,10 @@ class _DesktopSidePanelState extends State<DesktopSidePanel> {
 
   String _title(String id) {
     final l = AppLocalizations.of(context)!;
-    final title = context
-        .read<ChatService?>()
-        ?.getConversation(id)
-        ?.title
-        .trim();
-    return title == null || title.isEmpty
-        ? l.browserTabsUnknownConversation
-        : title;
+    final title = ConversationTitlePolicy.sanitize(
+      context.read<ChatService?>()?.getConversation(id)?.title,
+    );
+    return title ?? l.browserTabsUnknownConversation;
   }
 
   Offset get _menuPosition {

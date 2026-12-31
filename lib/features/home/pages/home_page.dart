@@ -20,7 +20,9 @@ import '../../chat/widgets/conversation_find_bar.dart';
 import '../../../shared/widgets/app_selection_area.dart';
 import '../../../shared/widgets/source_rect_scroll.dart';
 import '../../../shared/markdown/kelivo_markdown_extensions.dart';
+
 import 'package:Kelivo/features/intelligent_ui/host/ui_search_navigation.dart';
+
 import '../../intelligent_ui/host/ui_host_scope.dart';
 import '../../chat/widgets/context_dialog.dart';
 import '../../chat/widgets/image_context_panel.dart';
@@ -30,21 +32,30 @@ import '../../chat/widgets/compress_context_options_dialog.dart';
 import '../../chat/widgets/context_operation_actions.dart';
 import '../../chat/widgets/context_compression_status.dart';
 import '../../browser/browser_navigation.dart';
+
 import 'package:Kelivo/shared/text_input/message_editing_controller.dart';
+
 import '../../chat/controllers/quote_editing_controller.dart';
 import '../../chat/widgets/quote_interaction_scope.dart';
 import '../../../core/models/quote_ref.dart';
 import '../../../core/services/chat/chat_service.dart';
+
 import 'dart:async';
+
 import '../../../desktop/hotkeys/chat_action_bus.dart';
+
 import 'dart:io' show Platform;
+
 import 'package:flutter/foundation.dart'
     show kIsWeb, mapEquals, setEquals, ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show MissingPluginException, Clipboard, ClipboardData;
+
 import '../../../shared/widgets/desktop_file_drop_target.dart';
+
 import 'package:provider/provider.dart';
+
 import '../../../l10n/app_localizations.dart';
 import '../../../main.dart';
 import '../../../shared/widgets/interactive_drawer.dart';
@@ -69,6 +80,8 @@ import '../../voice/pages/full_duplex_voice_page.dart';
 import '../../../core/models/compress_context_options.dart';
 import '../../../core/services/android_process_text.dart';
 import '../../../core/services/incoming_share_service.dart';
+import '../../../core/models/message_part.dart';
+import '../../../core/services/voice/voice_visual_signal.dart';
 import '../../../utils/platform_utils.dart';
 import '../../../desktop/search_provider_popover.dart';
 import '../../../desktop/reasoning_level_popover.dart';
@@ -103,6 +116,7 @@ import '../widgets/world_book_sheet.dart';
 import '../widgets/learning_prompt_sheet.dart';
 import '../widgets/scroll_nav_buttons.dart';
 import '../widgets/message_list_view.dart';
+import '../widgets/new_conversation_empty_state.dart';
 import '../widgets/chat_input_section.dart';
 import '../widgets/conversation_system_prompt_button.dart';
 import '../widgets/chat_input_overlay_layout.dart';
@@ -115,6 +129,7 @@ import '../controllers/home_page_controller.dart';
 import '../controllers/scroll_controller.dart' as scroll_ctrl;
 import 'home_mobile_layout.dart';
 import 'home_desktop_layout.dart';
+
 import 'package:Kelivo/theme/app_semantic_colors.dart';
 
 enum HomeSurface { chat, creation }
@@ -1813,6 +1828,7 @@ class _HomePageState extends State<HomePage>
       );
     }
 
+    final collapsedMessages = _controller.chatController.collapsedMessages;
     final settings = context.watch<SettingsProvider>();
     final suggestionsEnabled = settings.isSuggestionGenerationEnabled;
     final suggestions = context.select<ChatService, List<String>>(
@@ -1820,7 +1836,7 @@ class _HomePageState extends State<HomePage>
           ? (chat.getConversation(conversationId)?.chatSuggestions ?? const [])
           : const [],
     );
-    return MessageListView(
+    final listView = MessageListView(
       contextTask: compression,
       contextTaskRevision: compression == null
           ? null
@@ -2005,6 +2021,42 @@ class _HomePageState extends State<HomePage>
         _controller.toggleReasoningSegment(messageId, segmentIndex);
       },
     );
+
+    final showNewChatEmptyState =
+        !_controller.isTemporaryConversation &&
+        collapsedMessages.isEmpty &&
+        !_controller.isCurrentConversationLoading &&
+        !_controller.isLoadingWindow &&
+        compression == null &&
+        contextOperations.isEmpty;
+    if (!showNewChatEmptyState) return listView;
+
+    final quickPhraseProvider = context.watch<QuickPhraseProvider?>();
+    final quickPhrases = <QuickPhrase>[
+      ...?quickPhraseProvider?.globalPhrases,
+      if (assistant != null && quickPhraseProvider != null)
+        ...quickPhraseProvider.getForAssistant(assistant.id),
+    ];
+    return Stack(
+      children: [
+        listView,
+        Positioned.fill(
+          child: NewConversationEmptyState(
+            topContentPadding: topContentPadding,
+            bottomContentPadding: bottomContentPadding,
+            assistant: assistant,
+            assistantName: AppLocalizations.of(
+              context,
+            )!.homePageDefaultAssistant,
+            quickPhrases: quickPhrases,
+            onQuickPhraseSelected: (phrase) {
+              unawaited(_controller.handleQuickPhraseSelection(phrase));
+            },
+            footer: footer,
+          ),
+        ),
+      ],
+    );
   }
 
   void _openFullDuplexVoice() {
@@ -2028,6 +2080,34 @@ class _HomePageState extends State<HomePage>
                 .content;
           },
           isReplyActive: () => controller.currentStreamingMessageId() != null,
+          readReplyActivity: () {
+            final id = controller.currentStreamingMessageId();
+            if (id == null) return VoiceReplyActivity.none;
+            final notifier = controller.streamingContentNotifier;
+            if (!notifier.hasNotifier(id)) return VoiceReplyActivity.none;
+            final data = notifier.getNotifier(id).value;
+            final started = data.reasoningStartAt;
+            final reasoningActive =
+                started != null &&
+                data.reasoningFinishedAt == null &&
+                (data.reasoningText?.trim().isNotEmpty ?? false);
+            final now = DateTime.now();
+            final reasoningElapsed = reasoningActive && now.isAfter(started)
+                ? now.difference(started)
+                : Duration.zero;
+            var toolCalls = 0;
+            final parts = data.parts;
+            if (parts != null) {
+              for (final part in parts) {
+                if (part is ToolCallPart) toolCalls++;
+              }
+            }
+            return VoiceReplyActivity(
+              reasoningActive: reasoningActive,
+              reasoningElapsed: reasoningElapsed,
+              toolCalls: toolCalls,
+            );
+          },
         ),
       ),
     );

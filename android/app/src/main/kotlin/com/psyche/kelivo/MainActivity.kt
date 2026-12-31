@@ -337,6 +337,7 @@ class MainActivity : FlutterActivity() {
      ) {
          if (workspacePlugin?.onRequestPermissionsResult(requestCode) == true) return
         if (kelivo.backgroundRuntime.permissionResult(requestCode)) return
+         if (VoiceSessionChannel.permissionResult(requestCode)) return
          if (deviceLocalToolsHandler?.onRequestPermissionsResult(requestCode, grantResults) == true) {
              return
          }

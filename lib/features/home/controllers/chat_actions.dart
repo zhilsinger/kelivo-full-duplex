@@ -1,13 +1,19 @@
 import 'package:uuid/uuid.dart';
+
 import '../../../core/services/subagent/subagent_runtime.dart';
 import '../../../core/services/subagent/delegation.dart';
 import '../../../core/services/api/request_tool_declarations.dart';
 import '../../../core/services/app_control/app_control_service.dart';
 import '../../../core/services/app_control/command.dart';
 import '../../../utils/mcp_structured_image.dart' show ClientToolResult;
+
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart' show TargetPlatform, listEquals;
+
 import '../../../core/services/chat/context_compression_service.dart';
+import '../../../core/services/chat/response_language.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../core/models/usage_event.dart';
 import '../services/composer_document_route.dart';
 import '../../../core/services/chat/document_text_extractor.dart';
@@ -16,7 +22,9 @@ import '../../../core/services/tools/view_image_tool.dart';
 import '../../../core/models/image_context.dart';
 import '../../chat/utils/image_context_budget_error.dart';
 import '../../chat/utils/image_generation_error.dart';
+
 import 'dart:math' as math;
+
 import '../../../core/models/native_compaction.dart';
 import '../../../core/services/api/native_compaction_context.dart';
 import '../../../core/services/chat/chat_context_reader.dart';
@@ -31,10 +39,13 @@ import '../../../core/services/quota/exhaustion.dart';
 import '../../../core/services/model_spec/model_spec_resolver.dart';
 import '../../../core/models/context_operation.dart';
 import '../../../core/services/auth/provider_oauth_service.dart';
+
 import 'dart:async';
 import 'dart:collection';
+
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
+
 import '../../../core/database/generation_run.dart';
 import '../../../core/models/assistant.dart';
 import '../../../core/models/chat_input_data.dart';
@@ -231,6 +242,12 @@ class ChatActions {
     return targetGroupId == null && role == 'user';
   }
 
+  /// Title passed to background notifications and scheduled task entries.
+  /// Relay notices are replaced with the neutral app name.
+  @visibleForTesting
+  static String backgroundConversationTitle(String? title) =>
+      ConversationTitlePolicy.sanitize(title) ?? 'Kelivo';
+
   ChatActions({
     required this.chatService,
     required this.chatController,
@@ -292,7 +309,7 @@ class ChatActions {
       if (!settings.notificationsEnabled) return;
       await _background.notifyDesktopSubagentReport(
         conversationId: parent.id,
-        title: parent.title,
+        title: backgroundConversationTitle(parent.title),
         settings: settings,
         l10n: AppLocalizations.of(contextProvider)!,
       );
@@ -759,7 +776,7 @@ class ChatActions {
       scheduledNotify: scheduledNotify,
       scheduledPreview: scheduledPreview,
       conversationId: parentId ?? conversationId,
-      title: conversation?.title ?? 'Kelivo',
+      title: backgroundConversationTitle(conversation?.title),
       cancel: () async {
         if (!_activeAssistantMessages.isActive(message)) return;
         if (runId != null &&
@@ -3995,6 +4012,20 @@ class ChatActions {
 
     // Replace extremely long inline base64 images with local files to avoid jank
     final processedContent = _transformAssistantContent(state);
+    // A relay can return a quota/account notice as ordinary HTTP 200 assistant
+    // content (often in Chinese). Keep classifiable tool turns untouched, but
+    // never persist such a notice as an assistant reply, history context or a
+    // source for TTS.
+    final rawNotice = ResponseLanguagePolicy.providerNoticeKind(
+      processedContent,
+    );
+    final providerNoticeKind =
+        rawNotice != null &&
+            state.partsHandler.parts.whereType<ToolCallPart>().isEmpty
+        ? rawNotice
+        : null;
+    final isProviderNotice = providerNoticeKind != null;
+    final displayedContent = isProviderNotice ? '' : processedContent;
 
     // Compute final duration
     final finalDurationMs = state.durationMs;
@@ -4008,12 +4039,29 @@ class ChatActions {
     // This ensures any intermediate rebuild (e.g., from isProcessingFiles change
     // or onDone firing concurrently) still shows the correct content via the
     // notifier-based streaming path.
-    final assistantParts = await _sanitizeAssistantImageParts(
-      _assistantPartsForState(state),
-    );
+    final providerName = state.ctx.config.name.trim().isEmpty
+        ? state.ctx.providerKey
+        : state.ctx.config.name.trim();
+    final assistantParts = isProviderNotice
+        ? <MessagePart>[
+            ProviderQuotaErrorPart(
+              providerName: providerName,
+              raw: truncateHeadUtf16Safe(
+                redactProviderRawText(
+                  processedContent,
+                  state.ctx.config,
+                  modelId: state.ctx.modelId,
+                  assistantHeaders: state.ctx.extraHeaders,
+                ),
+                2048,
+              ),
+              balance: providerNoticeKind == ProviderNoticeKind.balance,
+            ),
+          ]
+        : await _sanitizeAssistantImageParts(_assistantPartsForState(state));
     streamController.streamingContentNotifier.updateContent(
       messageId,
-      processedContent,
+      displayedContent,
       state.totalTokens,
       parts: assistantParts,
       promptTokens: finalPromptTokens,
@@ -4024,6 +4072,9 @@ class ChatActions {
 
     final finalizedMessage = _streamingMessageSnapshot(state).copyWith(
       parts: assistantParts,
+      // A notice is not a model answer: drop reasoning text so persistence
+      // cannot re-prepend a ReasoningPart or show it beside the error card.
+      reasoningText: isProviderNotice ? '' : null,
       totalTokens: state.totalTokens,
       isStreaming: false,
       promptTokens: finalPromptTokens,
@@ -4036,68 +4087,75 @@ class ChatActions {
     try {
       await _finalizeStreamingCheckpoint(
         finalizedMessage,
-        terminalState: GenerationRunState.completed,
+        terminalState: isProviderNotice
+            ? GenerationRunState.failed
+            : GenerationRunState.completed,
+        errorCode: isProviderNotice ? 'provider_quota_exhausted' : null,
       );
       state.terminalPersisted = true;
-      final usage = state.usage;
-      final usageService = contextUsage;
-      if (usage != null && usageService != null) {
-        final assistant = state.ctx.assistant;
-        final overrides = customBody(
-          state.ctx.config,
-          state.ctx.modelId,
-          assistantBody: state.ctx.extraBody,
-        );
-        // A caller-supplied transcript or server-side continuation can cover a
-        // different window from the locally assembled conversation.
-        final replacesHistory = const {
-          'messages',
-          'input',
-          'contents',
-          'previous_response_id',
-          'conversation',
-          'cachedContent',
-        }.any(overrides.containsKey);
-        // The context preview must see the complete persisted reply before it
-        // can mark the end of the history covered by this usage.
-        unawaited(
-          usageService.recordUsage(
-            conversationId: conversationId,
-            providerKey: state.ctx.providerKey,
-            modelId: state.ctx.modelId,
-            assistantId: assistant is Assistant ? assistant.id : null,
-            usage: usage,
-            assistantMessage: finalizedMessage,
-            requestConfiguration:
-                replacesHistory ||
-                    (_historyContexts[messageId]?.changedHistory ?? false) ||
-                    finalizedMessage.content != state.fullContentRaw
-                ? null
-                : state.ctx.contextUsageConfiguration,
-            requestRevision: state.ctx.contextUsageRevision,
-            sentInput: ContextSentInput.fromRequest(
-              messages: state.ctx.apiMessages,
-              tools: state.ctx.toolDefs,
-              imageContext: state.ctx.imageContext,
+      if (isProviderNotice) {
+        state.ctx.settings.refreshBalanceAfterReply(state.ctx.providerKey);
+      } else {
+        final usage = state.usage;
+        final usageService = contextUsage;
+        if (usage != null && usageService != null) {
+          final assistant = state.ctx.assistant;
+          final overrides = customBody(
+            state.ctx.config,
+            state.ctx.modelId,
+            assistantBody: state.ctx.extraBody,
+          );
+          // A caller-supplied transcript or server-side continuation can cover a
+          // different window from the locally assembled conversation.
+          final replacesHistory = const {
+            'messages',
+            'input',
+            'contents',
+            'previous_response_id',
+            'conversation',
+            'cachedContent',
+          }.any(overrides.containsKey);
+          // The context preview must see the complete persisted reply before it
+          // can mark the end of the history covered by this usage.
+          unawaited(
+            usageService.recordUsage(
+              conversationId: conversationId,
+              providerKey: state.ctx.providerKey,
+              modelId: state.ctx.modelId,
+              assistantId: assistant is Assistant ? assistant.id : null,
+              usage: usage,
+              assistantMessage: finalizedMessage,
+              requestConfiguration:
+                  replacesHistory ||
+                      (_historyContexts[messageId]?.changedHistory ?? false) ||
+                      finalizedMessage.content != state.fullContentRaw
+                  ? null
+                  : state.ctx.contextUsageConfiguration,
+              requestRevision: state.ctx.contextUsageRevision,
+              sentInput: ContextSentInput.fromRequest(
+                messages: state.ctx.apiMessages,
+                tools: state.ctx.toolDefs,
+                imageContext: state.ctx.imageContext,
+              ),
             ),
-          ),
-        );
-      }
-
-      state.ctx.settings.refreshBalanceAfterReply(state.ctx.providerKey);
-
-      if (chatService.getConversation(conversationId)?.subagent == null) {
-        await onAssistantMessageFinished?.call(finalizedMessage);
-
-        if (shouldGenerateTitle) {
-          onMaybeGenerateTitle?.call(conversationId);
+          );
         }
 
-        // Trigger summary generation check (actual logic in HomeViewModel)
-        onMaybeGenerateSummary?.call(conversationId);
+        state.ctx.settings.refreshBalanceAfterReply(state.ctx.providerKey);
 
-        // Trigger follow-up suggestions after the final assistant reply is stored.
-        onMaybeGenerateSuggestions?.call(conversationId);
+        if (chatService.getConversation(conversationId)?.subagent == null) {
+          await onAssistantMessageFinished?.call(finalizedMessage);
+
+          if (shouldGenerateTitle) {
+            onMaybeGenerateTitle?.call(conversationId);
+          }
+
+          // Trigger summary generation check (actual logic in HomeViewModel)
+          onMaybeGenerateSummary?.call(conversationId);
+
+          // Trigger follow-up suggestions after the final assistant reply is stored.
+          onMaybeGenerateSuggestions?.call(conversationId);
+        }
       }
     } finally {
       // A failed completion write goes through _handleStreamError next. Keep
@@ -4106,7 +4164,9 @@ class ChatActions {
         try {
           await _background.finish(
             _backgroundTaskId(state.ctx),
-            BackgroundTaskOutcome.completed,
+            isProviderNotice
+                ? BackgroundTaskOutcome.failed
+                : BackgroundTaskOutcome.completed,
             replyPreview: ThinkingTagParser.parseWithRanges(
               finalizedMessage.content,
             ).visibleContent,

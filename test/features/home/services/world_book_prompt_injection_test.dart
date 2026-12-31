@@ -27,6 +27,7 @@ import 'package:Kelivo/core/providers/instruction_injection_provider.dart';
 import 'package:Kelivo/core/providers/user_provider.dart';
 import 'package:Kelivo/core/providers/world_book_provider.dart';
 import 'package:Kelivo/core/services/chat/chat_service.dart';
+import 'package:Kelivo/core/services/chat/response_language.dart';
 import 'package:Kelivo/core/services/world_book_activation.dart';
 import 'package:Kelivo/features/home/services/message_builder_service.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
@@ -890,6 +891,7 @@ void main() {
               ConversationPromptSettings.systemPromptKey: 'CUSTOM {model_id}',
             },
           );
+      final policy = ResponseLanguagePolicy.instruction();
       for (final scenario in [
         (assistant, conversation, 'CUSTOM model'),
         (
@@ -909,7 +911,10 @@ void main() {
           conversation: scenario.$2,
         );
         builder.stripInternalRevisionIds(messages);
-        expect(messages.first, {'role': 'system', 'content': scenario.$3});
+        expect(messages.first, {
+          'role': 'system',
+          'content': '${scenario.$3}\n\n$policy',
+        });
         expect(messages, hasLength(2));
       }
       final decoded = Assistant.fromJson(

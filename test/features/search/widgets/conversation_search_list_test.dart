@@ -15,6 +15,7 @@ import 'package:Kelivo/shared/widgets/animated_progress_bar.dart';
 import 'package:Kelivo/theme/app_semantic_colors.dart';
 
 import '../../../support/business_test_harness.dart';
+import '../../../support/provider_notice_fixtures.dart';
 
 /// Canned answers in place of the database, so pumps drive every step.
 class _FakeChat extends ChatService {
@@ -77,7 +78,11 @@ void main() {
   final picked = <String>[];
   final day = DateTime(2026, 7, 12, 9);
 
-  Future<void> start(WidgetTester tester, {bool dense = false}) async {
+  Future<void> start(
+    WidgetTester tester, {
+    bool dense = false,
+    List<Conversation> extraConversations = const [],
+  }) async {
     opened.clear();
     picked.clear();
     chat = _FakeChat();
@@ -119,6 +124,7 @@ void main() {
         assistantId: second,
         updatedAt: day.subtract(const Duration(days: 2)),
       ),
+      ...extraConversations,
     ]);
     MessageSearchHit hit(
       String id,
@@ -368,6 +374,35 @@ void main() {
       ],
     );
   });
+  testWidgets(
+    'notice titles display the localized fallback and are not title matches',
+    (tester) async {
+      await start(
+        tester,
+        extraConversations: [
+          Conversation(
+            id: 'dirty',
+            title: seanAiQuotaNoticeMarkdown,
+            assistantId: first,
+            updatedAt: day,
+          ),
+          Conversation(
+            id: 'dirty-header',
+            title: seanAiQuotaNoticeHeader,
+            assistantId: first,
+            updatedAt: day,
+          ),
+        ],
+      );
+      final strings = l10n(tester);
+      expect(rich('免费体验次数'), findsNothing);
+      expect(rich(strings.titleForLocale), findsNWidgets(2));
+
+      await type(tester, '免费体验');
+      expect(rich('免费体验次数'), findsNothing);
+      expect(rich(strings.titleForLocale), findsNothing);
+    },
+  );
 }
 
 final _list = GlobalKey<ConversationSearchListState>();

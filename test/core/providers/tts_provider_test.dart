@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:Kelivo/core/providers/tts_provider.dart';
 import 'package:Kelivo/core/models/mobile_background_settings.dart';
@@ -18,6 +19,11 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 
 import '../../support/business_preferences_test_harness.dart';
 
+const _seanAiNotice =
+    '你的 Sean AI 免费体验次数用完啦～刚才的对话已保留\n\n'
+    '• 立刻续聊（每天仅 ¥2.27 起 · 月卡立减 ¥30）：\n'
+    'Kelivo 接着聊: https://go.toter.me/buy?from=kelivo';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
@@ -29,6 +35,7 @@ void main() {
   late int speakCallCount;
   late List<String> spokenTexts;
   double? systemRate;
+  String? systemLanguage;
   double? networkRate;
   var failedSystemSpeaks = 0;
   var deferSystemStart = false;
@@ -87,6 +94,7 @@ void main() {
     speakCallCount = 0;
     spokenTexts = <String>[];
     systemRate = null;
+    systemLanguage = null;
     networkRate = null;
     failedSystemSpeaks = 0;
     deferSystemStart = false;
@@ -150,6 +158,9 @@ void main() {
               return 1;
             case 'setEngine':
               systemRate = null;
+              return 1;
+            case 'setLanguage':
+              systemLanguage = call.arguments?.toString();
               return 1;
             case 'getLanguages':
               return const <String>['en-US', 'zh-CN'];
@@ -613,6 +624,96 @@ void main() {
       expect(spokenTexts, [text, text]);
     },
   );
+
+  test(
+    'expectedLanguage blocks mismatched Chinese and provider notices',
+    () async {
+      final provider = TtsProvider(preferences: session.preferences);
+      addTearDown(provider.dispose);
+      await _waitUntil(() => provider.isAvailable);
+
+      await provider.speak(
+        '这是一个中文回答。',
+        expectedLanguage: 'en',
+        waitForCompletion: false,
+      );
+      await provider.speak(
+        _seanAiNotice,
+        expectedLanguage: 'en',
+        waitForCompletion: false,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(speakCallCount, 0);
+      expect(spokenTexts, isEmpty);
+      expect(provider.playbackState.status, TtsPlaybackStatus.idle);
+
+      await provider.speak(
+        '这是一个中文回答。',
+        expectedLanguage: 'zh',
+        waitForCompletion: false,
+      );
+      await _waitUntil(() => spokenTexts.isNotEmpty);
+      expect(spokenTexts, ['这是一个中文回答。']);
+
+      // Provider notices are never spoken, even when the turn is Chinese.
+      await provider.speak(
+        _seanAiNotice,
+        expectedLanguage: 'zh',
+        waitForCompletion: false,
+      );
+      await provider.speakSystem(_seanAiNotice);
+      await provider.speak(_seanAiNotice, waitForCompletion: false);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(spokenTexts, hasLength(1));
+      await provider.stop();
+    },
+  );
+
+  test(
+    'system TTS language resolves app locale before platform locale',
+    () async {
+      final binding = TestWidgetsFlutterBinding.ensureInitialized();
+      binding.platformDispatcher.localeTestValue = const Locale('zh', 'CN');
+      addTearDown(binding.platformDispatcher.clearLocaleTestValue);
+      await session.preferences.setString('app_locale_v1', 'en_US');
+
+      final provider = TtsProvider(preferences: session.preferences);
+      addTearDown(provider.dispose);
+      await _waitUntil(() => provider.isAvailable);
+      expect(systemLanguage, 'en-US');
+
+      await provider.setLanguageTag('  fr-FR  ');
+      expect(provider.languageTag, 'fr-FR');
+      expect(systemLanguage, 'fr-FR');
+
+      await provider.clearLanguageTag();
+      expect(provider.languageTag, isNull);
+      expect(session.preferences.getString('tts_language_v1'), '');
+      expect(systemLanguage, 'en-US');
+
+      // An explicit Chinese app locale is applied even after clearing.
+      await session.preferences.setString('app_locale_v1', 'zh_CN');
+      await provider.clearLanguageTag();
+      expect(systemLanguage, 'zh-CN');
+
+      // Following the system locale falls back to the platform language.
+      await session.preferences.setString('app_locale_v1', 'system');
+      await provider.clearLanguageTag();
+      final locale = ui.PlatformDispatcher.instance.locale;
+      final platformTag = locale.countryCode?.isNotEmpty == true
+          ? '${locale.languageCode}-${locale.countryCode}'
+          : locale.languageCode;
+      expect(systemLanguage, platformTag);
+    },
+  );
+
+  test('whitespace stored TTS language loads as unset Auto', () async {
+    await session.preferences.setString('tts_language_v1', '   ');
+    final provider = TtsProvider(preferences: session.preferences);
+    addTearDown(provider.dispose);
+    await _waitUntil(() => provider.isAvailable);
+    expect(provider.languageTag, isNull);
+  });
 
   test('system TTS strips supported Markdown code ranges', () async {
     final provider = TtsProvider(preferences: session.preferences);

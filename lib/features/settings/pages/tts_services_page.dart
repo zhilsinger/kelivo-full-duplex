@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../../../core/providers/settings_provider.dart';
 import '../../../icons/lucide_adapter.dart';
 import '../../../core/providers/tts_provider.dart';
+
 import 'package:flutter_svg/flutter_svg.dart';
+
 import '../../../utils/brand_assets.dart';
 import '../../../core/services/tts/network_tts.dart';
 import '../../../l10n/app_localizations.dart';
@@ -13,10 +16,13 @@ import '../../../shared/widgets/ios_tile_button.dart';
 import '../../../core/services/haptics.dart';
 import 'tts_settings_page.dart';
 import '../widgets/asr_services_section.dart';
+import '../widgets/voice_call_settings_section.dart';
+import '../widgets/voice_input_settings_section.dart';
 import '../widgets/voice_service_widgets.dart';
 import '../widgets/volcengine_tts_fields.dart';
 import '../widgets/mimo_reference_audio_picker.dart';
 import '../../../theme/app_font_weights.dart';
+
 import 'package:Kelivo/theme/app_semantic_colors.dart';
 import 'package:Kelivo/shared/widgets/section_card.dart';
 
@@ -166,6 +172,8 @@ class TtsServicesPage extends StatelessWidget {
                                           _SmallTactileIcon(
                                             icon: Lucide.Volume2,
                                             baseColor: c,
+                                            tooltip: l10n
+                                                .ttsServicesPageTestVoiceTooltip,
                                             onTap: available
                                                 ? () async {
                                                     final demo = l10n
@@ -179,6 +187,8 @@ class TtsServicesPage extends StatelessWidget {
                                           _SmallTactileIcon(
                                             icon: Lucide.Settings2,
                                             baseColor: c,
+                                            tooltip: l10n
+                                                .ttsServicesPageConfigureTooltip,
                                             onTap: available
                                                 ? () => _showSystemTtsConfig(
                                                     context,
@@ -218,6 +228,8 @@ class TtsServicesPage extends StatelessWidget {
                       ),
                     ),
                     const AsrServicesSection(),
+                    const VoiceInputSettingsSection(),
+                    const VoiceCallSettingsSection(),
                   ],
                 ),
               ),
@@ -297,10 +309,7 @@ class _TactileIconButtonState extends State<_TactileIconButton> {
           Haptics.light();
           widget.onTap();
         },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          child: icon,
-        ),
+        child: SizedBox(width: 48, height: 48, child: Center(child: icon)),
       ),
     );
   }
@@ -394,11 +403,13 @@ class _SmallTactileIcon extends StatefulWidget {
     required this.onTap,
     this.enabled = true,
     this.baseColor,
+    this.tooltip,
   });
   final IconData icon;
   final VoidCallback onTap;
   final bool enabled;
   final Color? baseColor;
+  final String? tooltip;
   @override
   State<_SmallTactileIcon> createState() => _SmallTactileIconState();
 }
@@ -412,24 +423,45 @@ class _SmallTactileIconState extends State<_SmallTactileIcon> {
     final c = widget.enabled
         ? base.withValues(alpha: _pressed ? 0.6 : 0.9)
         : base.withValues(alpha: 0.3);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: widget.enabled ? (_) => setState(() => _pressed = true) : null,
-      onTapUp: widget.enabled ? (_) => setState(() => _pressed = false) : null,
-      onTapCancel: widget.enabled
-          ? () => setState(() => _pressed = false)
-          : null,
-      onTap: widget.enabled
-          ? () {
-              Haptics.soft();
-              widget.onTap();
-            }
-          : null,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-        child: Icon(widget.icon, size: 18, color: c),
+    final label = widget.tooltip;
+    Widget button = Semantics(
+      button: true,
+      enabled: widget.enabled,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: widget.enabled
+            ? (_) => setState(() => _pressed = true)
+            : null,
+        onTapUp: widget.enabled
+            ? (_) => setState(() => _pressed = false)
+            : null,
+        onTapCancel: widget.enabled
+            ? () => setState(() => _pressed = false)
+            : null,
+        onTap: widget.enabled
+            ? () {
+                Haptics.soft();
+                widget.onTap();
+              }
+            : null,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(child: Icon(widget.icon, size: 18, color: c)),
+        ),
       ),
     );
+    final tooltip = widget.tooltip;
+    if (tooltip != null && tooltip.isNotEmpty) {
+      button = Tooltip(
+        message: tooltip,
+        excludeFromSemantics: true,
+        waitDuration: const Duration(milliseconds: 350),
+        child: button,
+      );
+    }
+    return button;
   }
 }
 
@@ -622,8 +654,9 @@ class _NetworkTtsRowMobile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final l10n = AppLocalizations.of(context)!;
     final displayName = service.name.trim().isEmpty
-        ? AppLocalizations.of(context)!.ttsProviderName(service.kind)
+        ? l10n.ttsProviderName(service.kind)
         : service.name.trim();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -674,6 +707,7 @@ class _NetworkTtsRowMobile extends StatelessWidget {
                       _SmallTactileIcon(
                         icon: Lucide.Settings2,
                         baseColor: c,
+                        tooltip: l10n.ttsServicesPageConfigureTooltip,
                         onTap: () async {
                           final sp = context.read<SettingsProvider>();
                           final updated = await _showEditNetworkTtsSheet(
@@ -693,12 +727,14 @@ class _NetworkTtsRowMobile extends StatelessWidget {
                       _SmallTactileIcon(
                         icon: testing ? Lucide.Loader : Lucide.Volume2,
                         baseColor: c,
+                        tooltip: l10n.ttsServicesPageTestVoiceTooltip,
                         onTap: onTest,
                       ),
                       const SizedBox(width: 6),
                       _SmallTactileIcon(
                         icon: Lucide.Trash2,
                         baseColor: c,
+                        tooltip: l10n.ttsServicesPageDeleteTooltip,
                         onTap: () async {
                           final sp = context.read<SettingsProvider>();
                           final list = List<TtsServiceOptions>.from(
@@ -1289,7 +1325,7 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
                             label: l10n.ttsServicesFieldLanguageLabel,
                             controller: _languageCtl,
                             hint: _kind == NetworkTtsKind.azure
-                                ? 'zh-CN'
+                                ? 'en-US'
                                 : 'auto',
                           ),
                         ],
@@ -1563,7 +1599,7 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
         : _defaultBaseUrl(kind);
     _modelCtl.text = _defaultModel(kind);
     _voiceCtl.text = _defaultVoice(kind);
-    _languageCtl.text = kind == NetworkTtsKind.azure ? 'zh-CN' : 'auto';
+    _languageCtl.text = kind == NetworkTtsKind.azure ? 'en-US' : 'auto';
     _emotionCtl.text = '';
     _speedCtl.text = '1.0';
     _volumeCtl.text = '1.0';
@@ -1666,7 +1702,7 @@ class _NetworkTtsEditorPageState extends State<_NetworkTtsEditorPage> {
           apiKey: apiKey,
           baseUrl: base,
           language: _languageCtl.text.trim().isEmpty
-              ? 'zh-CN'
+              ? 'en-US'
               : _languageCtl.text.trim(),
           voice: voice,
         );
@@ -1969,6 +2005,13 @@ class _TtsEditorTextFieldState extends State<_TtsEditorTextField> {
               suffixIcon: widget.obscure
                   ? _SmallTactileIcon(
                       icon: _obscured ? Lucide.Eye : Lucide.EyeOff,
+                      tooltip: _obscured
+                          ? AppLocalizations.of(
+                              context,
+                            )!.backupEncryptionHidePassword
+                          : AppLocalizations.of(
+                              context,
+                            )!.backupEncryptionShowPassword,
                       onTap: () => setState(() => _obscured = !_obscured),
                     )
                   : null,
@@ -2115,20 +2158,23 @@ Future<void> _showSystemTtsConfig(BuildContext context) async {
                 future: tts.listLanguages(),
                 builder: (context, snap) {
                   final langs = snap.data ?? const <String>[];
-                  final cur =
-                      tts.languageTag ??
-                      (langs.contains('zh-CN')
-                          ? 'zh-CN'
-                          : (langs.contains('en-US')
-                                ? 'en-US'
-                                : (langs.isNotEmpty ? langs.first : '')));
+                  final current = (tts.languageTag ?? '').trim();
+                  final autoLabel = l10n.ttsServicesPageAutoLabel;
+                  final options = <String>[
+                    autoLabel,
+                    ...langs.where((lang) => lang != autoLabel),
+                  ];
                   return _sheetSelectRow(
                     context,
                     label: l10n.ttsServicesPageLanguageLabel,
-                    value: cur.isEmpty ? l10n.ttsServicesPageAutoLabel : cur,
-                    options: langs,
+                    value: current.isEmpty ? autoLabel : current,
+                    options: options,
                     onSelected: (picked) async {
-                      await tts.setLanguageTag(picked);
+                      if (picked == autoLabel) {
+                        await tts.clearLanguageTag();
+                      } else {
+                        await tts.setLanguageTag(picked);
+                      }
                       (ctx as Element).markNeedsBuild();
                     },
                   );
@@ -2489,7 +2535,7 @@ String _defaultVoice(NetworkTtsKind k) {
     case NetworkTtsKind.gemini:
       return 'Kore';
     case NetworkTtsKind.azure:
-      return 'zh-CN-XiaoxiaoNeural';
+      return 'en-US-JennyNeural';
     case NetworkTtsKind.minimax:
       return 'female-shaonv';
     case NetworkTtsKind.qwen:

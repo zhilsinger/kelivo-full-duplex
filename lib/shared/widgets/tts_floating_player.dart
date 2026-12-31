@@ -25,7 +25,9 @@ class TtsFloatingPlayer extends StatefulWidget {
       collapsible = true,
       autoHide = true,
       showReplay = false,
-      onStop = null;
+      onStop = null,
+      embeddedPillWidth = null,
+      embeddedPillHeight = null;
 
   /// Embedded rendering of the *same* player surface (no overlay/Stack/drag)
   /// for in-call surfaces such as the minimized sticky bar and the phone-level
@@ -47,6 +49,8 @@ class TtsFloatingPlayer extends StatefulWidget {
     this.autoHide = false,
     this.showReplay = true,
     this.onStop,
+    this.embeddedPillWidth,
+    this.embeddedPillHeight,
   }) : embedded = true;
 
   final bool embedded;
@@ -54,6 +58,17 @@ class TtsFloatingPlayer extends StatefulWidget {
   final bool collapsible;
   final bool autoHide;
   final bool showReplay;
+
+  /// Optional fixed pill footprint for [embedded] call surfaces.
+  ///
+  /// When both [embeddedPillWidth] and [embeddedPillHeight] are set, the
+  /// embedded surface keeps the same controls, handlers and keys at their
+  /// natural size (clamped to the available pill height) and spreads them
+  /// evenly across the requested width, so a call layout can match the
+  /// approved mockup pill proportions without forking the player. `null`
+  /// keeps the intrinsic compact packed layout used by the phone overlay.
+  final double? embeddedPillWidth;
+  final double? embeddedPillHeight;
 
   /// Extra stop hook for embedded call overlays; runs after
   /// [TtsProvider.stop] and errors are isolated from the provider path.
@@ -241,6 +256,8 @@ class _TtsFloatingPlayerState extends State<TtsFloatingPlayer> {
                 onToggleExpanded: _toggleExpanded,
                 onDrag: (_) {},
                 onStop: widget.onStop,
+                embeddedPillWidth: widget.embeddedPillWidth,
+                embeddedPillHeight: widget.embeddedPillHeight,
               ),
             );
           },
@@ -289,6 +306,8 @@ class _FloatingPlayerSurface extends StatelessWidget {
     this.embeddedLayout = false,
     this.allowSave,
     this.onStop,
+    this.embeddedPillWidth,
+    this.embeddedPillHeight,
   });
 
   final AppLocalizations l10n;
@@ -303,6 +322,8 @@ class _FloatingPlayerSurface extends StatelessWidget {
   final VoidCallback onToggleExpanded;
   final ValueChanged<Offset> onDrag;
   final Future<void> Function()? onStop;
+  final double? embeddedPillWidth;
+  final double? embeddedPillHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -404,7 +425,7 @@ class _FloatingPlayerSurface extends StatelessWidget {
       onTap: onToggleExpanded,
     );
 
-    Widget decorate(Row row) => DecoratedBox(
+    Widget decorate(Row row, {double verticalPadding = 4}) => DecoratedBox(
       decoration: BoxDecoration(
         color: cs.surface.withValues(alpha: 0.96),
         borderRadius: BorderRadius.circular(999),
@@ -419,9 +440,9 @@ class _FloatingPlayerSurface extends StatelessWidget {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(999),
         child: Padding(
-          padding: const EdgeInsets.symmetric(
+          padding: EdgeInsets.symmetric(
             horizontal: _TtsFloatingPlayerState._surfaceHorizontalPadding,
-            vertical: 4,
+            vertical: verticalPadding,
           ),
           child: row,
         ),
@@ -432,19 +453,59 @@ class _FloatingPlayerSurface extends StatelessWidget {
       // Inline call surface: render every control at full size (no animated
       // clip) so the compact overlay fits narrow phone widths. The caller
       // hides optional save/collapse controls when they do not fit.
-      final box = decorate(
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            playButton(),
-            const SizedBox(width: 2),
-            stopButton(),
-            const SizedBox(width: 2),
-            ...expandedControls(),
-            if (collapsible) ...[const SizedBox(width: 2), collapseButton()],
-          ],
-        ),
-      );
+      final compactPill =
+          embeddedPillWidth != null && embeddedPillHeight != null;
+      Widget box;
+      if (compactPill) {
+        // Mockup-shaped pill: the exact same controls spread evenly across a
+        // fixed pill footprint (1.5 dp above/below keeps the 32 dp controls
+        // round inside a 35 dp pill), with thin separators between them.
+        final icons = <Widget>[
+          playButton(),
+          stopButton(),
+          ...expandedControls(),
+          if (collapsible) collapseButton(),
+        ];
+        final children = <Widget>[];
+        for (var i = 0; i < icons.length; i++) {
+          if (i > 0) {
+            children.add(
+              Container(
+                width: 1,
+                height: 20,
+                color: cs.outlineVariant.withValues(alpha: 0.5),
+              ),
+            );
+          }
+          children.add(icons[i]);
+        }
+        box = SizedBox(
+          width: embeddedPillWidth,
+          height: embeddedPillHeight,
+          child: decorate(
+            Row(
+              mainAxisSize: MainAxisSize.max,
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: children,
+            ),
+            verticalPadding: 1.5,
+          ),
+        );
+      } else {
+        box = decorate(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              playButton(),
+              const SizedBox(width: 2),
+              stopButton(),
+              const SizedBox(width: 2),
+              ...expandedControls(),
+              if (collapsible) ...[const SizedBox(width: 2), collapseButton()],
+            ],
+          ),
+        );
+      }
       return Semantics(
         key: const ValueKey('ttsFloatingPlayerSurface'),
         container: true,

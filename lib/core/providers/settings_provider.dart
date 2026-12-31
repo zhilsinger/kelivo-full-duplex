@@ -9,28 +9,41 @@ import '../models/native_compaction.dart';
 import '../../l10n/app_language.dart';
 import '../models/compression_config.dart';
 import '../services/auth/provider_oauth_service.dart';
+import '../services/chat/response_language.dart';
 import '../models/mobile_background_settings.dart';
 import '../models/sidebar_layout.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import 'dart:collection';
+
 import 'package:collection/collection.dart' show DeepCollectionEquality;
+
 import 'dart:io';
+
 import 'package:socks5_proxy/socks_client.dart' as socks;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show Random, max;
 
 import '../models/request_budget.dart';
+
 import 'package:path/path.dart' as p;
+
 import '../services/search/search_service.dart';
 import '../services/search/web_fetch_service.dart';
 import '../services/tts/network_tts.dart';
 import '../services/tts/tts_text_selection.dart';
 import '../services/asr/asr_service_options.dart';
+import '../services/voice/voice_progress_settings.dart';
+import '../services/voice/voice_recording_settings.dart';
+import '../../features/voice/avatars/voice_avatar_id.dart';
+import '../../features/voice/avatars/voice_avatar_store.dart';
 import '../services/network/request_logger.dart';
 import '../services/logging/context_logger.dart';
 import '../services/logging/flutter_logger.dart';
@@ -537,6 +550,20 @@ class SettingsProvider extends ChangeNotifier {
   bool get usingSystemTts => _selectedTtsServiceId == null;
   bool get ttsAutoPlayAssistantReplies => _ttsAutoPlayAssistantReplies;
   TtsTextSelectionMode get ttsTextSelectionMode => _ttsTextSelectionMode;
+
+  // ===== Full-duplex voice UI preferences =====
+  VoiceProgressDisplayMode get voiceProgressMode => _voiceProgressMode;
+  int get voiceProgressDelaySeconds => _voiceProgressDelaySeconds;
+  bool get saveVoiceRecordings => _saveVoiceRecordings;
+  String get voiceAvatarId => _voiceAvatarId;
+
+  /// Shared selection store for the full-duplex avatars.
+  ///
+  /// Backed by the business-preferences store under
+  /// [VoiceAvatarStore.prefsKey] (`voice_avatar_v1`); [voiceAvatarId] mirrors
+  /// [VoiceAvatarStore.selected], and the full-screen call, minimized bar,
+  /// settings section and picker all read/write through this one instance.
+  VoiceAvatarStore get voiceAvatarStore => _voiceAvatarStore;
   TtsServiceOptions? get selectedTtsService {
     final selectedId = _selectedTtsServiceId;
     if (selectedId == null) return null;
@@ -549,6 +576,13 @@ class SettingsProvider extends ChangeNotifier {
   // ASR is opt-in. An empty list intentionally keeps voice input hidden.
   List<AsrServiceOptions> _asrServices = const <AsrServiceOptions>[];
   String? _selectedAsrServiceId;
+  // Full-duplex voice UI preferences (progress indicator + selected avatar).
+  VoiceProgressDisplayMode _voiceProgressMode =
+      VoiceProgressSettings.defaultMode;
+  int _voiceProgressDelaySeconds = VoiceProgressSettings.defaultDelaySeconds;
+  bool _saveVoiceRecordings = VoiceRecordingSettings.defaultSaveVoiceRecordings;
+  String _voiceAvatarId = VoiceProgressSettings.defaultAvatarId;
+  late final VoiceAvatarStore _voiceAvatarStore;
   List<AsrServiceOptions> get asrServices => _asrServices;
   String? get selectedAsrServiceId => _selectedAsrServiceId;
   AsrServiceOptions? get selectedAsrService {
@@ -815,14 +849,37 @@ class SettingsProvider extends ChangeNotifier {
       refreshBalanceAfterReply,
     );
     ProviderOAuthService.instance.bind(this);
+    _voiceAvatarStore = _createVoiceAvatarStore();
     _appLocaleTag = _readAppLocaleTag(_preferences);
     _loaded = _load();
+  }
+
+  VoiceAvatarStore _createVoiceAvatarStore({VoiceAvatarId? initial}) {
+    final store = VoiceAvatarStore(
+      storage: BusinessPreferencesVoiceAvatarSelectionStorage(_preferences),
+      initial: initial ?? VoiceAvatarId.fromStorage(_voiceAvatarId),
+    );
+    store.addListener(_syncVoiceAvatarFromStore);
+    return store;
+  }
+
+  void _syncVoiceAvatarFromStore() {
+    final next = _voiceAvatarStore.selected.storageName;
+    if (_voiceAvatarId == next) return;
+    _voiceAvatarId = next;
+    notifyListeners();
   }
 
   SettingsProvider._withoutLoad(this._preferences)
     : backupPasswordStore = const BackupSecurePasswordStore(),
       onProviderModelsRetired = null,
-      _loaded = Future<void>.value();
+      _loaded = Future<void>.value() {
+    _voiceAvatarStore = _createVoiceAvatarStore(
+      initial: VoiceAvatarId.fromStorage(
+        _preferences.getString(VoiceProgressSettings.avatarKey),
+      ),
+    );
+  }
 
   /// Resolve the saved export encryption policy without initializing chat
   /// providers, seeding models or running unrelated settings migrations.
@@ -1784,6 +1841,18 @@ class SettingsProvider extends ChangeNotifier {
     _ttsTextSelectionMode = TtsTextSelectionModeStorage.fromStorageValue(
       prefs.getString(_ttsTextSelectionModeKey),
     );
+    _voiceProgressMode = VoiceProgressDisplayMode.fromStorage(
+      prefs.getString(VoiceProgressSettings.modeKey),
+    );
+    _voiceProgressDelaySeconds = VoiceProgressSettings.clampDelay(
+      prefs.getInt(VoiceProgressSettings.delayKey) ??
+          VoiceProgressSettings.defaultDelaySeconds,
+    );
+    _saveVoiceRecordings =
+        prefs.getBool(VoiceRecordingSettings.saveVoiceRecordingsKey) ??
+        VoiceRecordingSettings.defaultSaveVoiceRecordings;
+    await _voiceAvatarStore.load();
+    _voiceAvatarId = _voiceAvatarStore.selected.storageName;
     // ASR has no implicit system default: users explicitly add a provider.
     final decodedAsrServices = <AsrServiceOptions>[];
     try {
@@ -2125,6 +2194,44 @@ class SettingsProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = _preferences;
     await prefs.setString(_ttsTextSelectionModeKey, mode.storageValue);
+  }
+
+  Future<void> setVoiceProgressMode(VoiceProgressDisplayMode mode) async {
+    if (_voiceProgressMode == mode) return;
+    _voiceProgressMode = mode;
+    notifyListeners();
+    await _preferences.setString(
+      VoiceProgressSettings.modeKey,
+      mode.storageValue,
+    );
+  }
+
+  Future<void> setVoiceProgressDelaySeconds(int seconds) async {
+    final value = VoiceProgressSettings.clampDelay(seconds);
+    if (_voiceProgressDelaySeconds == value) return;
+    _voiceProgressDelaySeconds = value;
+    notifyListeners();
+    await _preferences.setInt(VoiceProgressSettings.delayKey, value);
+  }
+
+  Future<void> setSaveVoiceRecordings(bool value) async {
+    if (_saveVoiceRecordings == value) return;
+    _saveVoiceRecordings = value;
+    notifyListeners();
+    await _preferences.setBool(
+      VoiceRecordingSettings.saveVoiceRecordingsKey,
+      value,
+    );
+  }
+
+  Future<void> setVoiceAvatarId(String avatarId) async {
+    final trimmed = avatarId.trim();
+    final requested = trimmed.isEmpty
+        ? VoiceProgressSettings.defaultAvatarId
+        : trimmed;
+    final resolved = VoiceAvatarId.fromStorage(requested);
+    if (_voiceAvatarId == resolved.storageName) return;
+    await _voiceAvatarStore.select(resolved);
   }
 
   Future<void> setAsrServices(List<AsrServiceOptions> value) async {
@@ -2629,6 +2736,16 @@ class SettingsProvider extends ChangeNotifier {
   Locale get appLocale => _parseLocaleTag(_appLocaleTag ?? 'en_US');
   bool get isFollowingSystemLocale =>
       (_appLocaleTag == null) || (_appLocaleTag == 'system');
+
+  /// Explicit response-language default for prompts and speech: the explicit
+  /// app language when set, otherwise English. Following the system locale
+  /// never turns the default Chinese.
+  String get responseLanguageDefault =>
+      ResponseLanguagePolicy.defaultLanguageFor(
+        appLocaleTag: isFollowingSystemLocale
+            ? null
+            : appLocale.toLanguageTag(),
+      );
   Locale? get appLocaleForMaterialApp =>
       isFollowingSystemLocale ? null : appLocale;
   Future<void> setAppLocale(Locale locale) async {
@@ -3850,6 +3967,8 @@ class SettingsProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _voiceAvatarStore.removeListener(_syncVoiceAvatarFromStore);
+    _voiceAvatarStore.dispose();
     _pendingStixLoad = null;
     unawaited(_mediaBalanceSubscription?.cancel());
     _balanceRefresh?.dispose();
@@ -7642,6 +7761,11 @@ Requirements:
     copy._selectedTtsServiceId = _selectedTtsServiceId;
     copy._ttsAutoPlayAssistantReplies = _ttsAutoPlayAssistantReplies;
     copy._ttsTextSelectionMode = _ttsTextSelectionMode;
+    copy._voiceProgressMode = _voiceProgressMode;
+    copy._voiceProgressDelaySeconds = _voiceProgressDelaySeconds;
+    copy._saveVoiceRecordings = _saveVoiceRecordings;
+    copy._voiceAvatarId = _voiceAvatarId;
+    copy._voiceAvatarStore.seed(VoiceAvatarId.fromStorage(_voiceAvatarId));
     copy._asrServices = _asrServices;
     copy._selectedAsrServiceId = _selectedAsrServiceId;
     // Copy other fields

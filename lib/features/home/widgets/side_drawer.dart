@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 import '../../../icons/lucide_adapter.dart';
 import 'package:provider/provider.dart';
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../core/services/api/chat_api_service.dart';
 import '../../../core/services/logging/flutter_logger.dart';
 import '../../../core/providers/settings_provider.dart';
@@ -388,7 +389,12 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
               if (!context.mounted) return;
               showAppSnackBar(
                 context,
-                message: l10n.sideDrawerDeleteSnackbar(chat.title),
+                message: l10n.sideDrawerDeleteSnackbar(
+                  ConversationTitlePolicy.displayTitle(
+                    chat.title,
+                    l10n.titleForLocale,
+                  ),
+                ),
                 type: NotificationType.success,
                 duration: const Duration(seconds: 3),
               );
@@ -610,7 +616,12 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
                         if (!context.mounted) return;
                         showAppSnackBar(
                           context,
-                          message: l10n.sideDrawerDeleteSnackbar(chat.title),
+                          message: l10n.sideDrawerDeleteSnackbar(
+                            ConversationTitlePolicy.displayTitle(
+                              chat.title,
+                              l10n.titleForLocale,
+                            ),
+                          ),
                           type: NotificationType.success,
                           duration: const Duration(seconds: 3),
                         );
@@ -648,7 +659,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
           content: Text(
             withFavoritesDeleteNotice(
               l10n,
-              '${l10n.sideDrawerDeleteConfirmContent(chat.title)}\n\n${l10n.composerDraftDeleteNotice}',
+              '${l10n.sideDrawerDeleteConfirmContent(ConversationTitlePolicy.displayTitle(chat.title, l10n.titleForLocale))}\n\n${l10n.composerDraftDeleteNotice}',
               favorites,
             ),
           ),
@@ -945,7 +956,9 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   Future<void> _renameChat(BuildContext context, ChatItem chat) async {
-    final controller = TextEditingController(text: chat.title);
+    final controller = TextEditingController(
+      text: ConversationTitlePolicy.sanitize(chat.title) ?? '',
+    );
     final l10n = AppLocalizations.of(context)!;
     final chatService = context.read<ChatService>();
     final ok = await showDialog<bool>(
@@ -1013,7 +1026,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
       final prompt = settings.titlePrompt
           .replaceAll('{locale}', locale)
           .replaceAll('{content}', content);
-      final title = (await ChatApiService.generateText(
+      final rawTitle = (await ChatApiService.generateText(
         attribution: UsageAttribution(
           UsagePurpose.title,
           conversationId: conversationId,
@@ -1025,7 +1038,8 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
         reasoning: reasoning,
         skipImageParsing: true,
       )).trim();
-      if (title.isNotEmpty) {
+      final title = ConversationTitlePolicy.sanitize(rawTitle);
+      if (title != null) {
         await chatService.renameConversation(conversationId, title);
       } else if (context.mounted) {
         final l10n = AppLocalizations.of(context)!;
@@ -1033,7 +1047,9 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
           context,
           message: l10n.backgroundTaskFailed(
             l10n.defaultModelPageTitleModelTitle,
-            'empty_response',
+            ConversationTitlePolicy.isProviderNotice(rawTitle)
+                ? 'provider_notice'
+                : 'empty_response',
           ),
           type: NotificationType.error,
         );
@@ -1230,7 +1246,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
               assistantId) {
         continue;
       }
-      final title = c.title;
+      final title = ConversationTitlePolicy.sanitize(c.title) ?? '';
       final item = ChatItem(
         id: c.id,
         title: title,
@@ -3270,6 +3286,7 @@ class _ChatTileState extends State<_ChatTile> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final l10n = AppLocalizations.of(context)!;
     final compression = context.select<ChatService, ContextTaskIndicator?>(
       (service) => contextTaskIndicator(
         service.contextCompression.taskFor(widget.chat.id),
@@ -3377,7 +3394,10 @@ class _ChatTileState extends State<_ChatTile> {
                     ),
                     Expanded(
                       child: Text(
-                        widget.chat.title,
+                        ConversationTitlePolicy.displayTitle(
+                          widget.chat.title,
+                          l10n.titleForLocale,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(

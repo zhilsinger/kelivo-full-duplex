@@ -8,6 +8,8 @@ import 'dart:convert';
 /// - `assistant_round_end`: JSON reasoning-details array or `null`
 /// - `image`: `{"uri","mime"?,"assetId"?,"unavailable"?}`
 /// - `file`: `{"uri","name","mime"?,"assetId"?,"unavailable"?}`
+/// - `voice_recording`: `{"uri","durationMs"?}` — local saved voice input;
+///   never enters model input or API payloads
 /// - unknown kinds: stored in [UnknownPart] and written back unchanged
 /// - malformed known kinds: created only while hydrating database rows and
 ///   stored in [MalformedPart] for lossless write-back
@@ -28,6 +30,8 @@ sealed class MessagePart {
         return ImagePart.fromPayload(payload);
       case 'file':
         return FilePart.fromPayload(payload);
+      case 'voice_recording':
+        return VoiceRecordingPart.fromPayload(payload);
       case 'provider_quota_error':
         return ProviderQuotaErrorPart.fromPayload(payload);
       case 'provider_auth_error':
@@ -414,6 +418,47 @@ final class FilePart extends MessagePart {
 
   @override
   int get hashCode => Object.hash(uri, name, mime, assetId, unavailable);
+}
+
+/// The user's saved voice input clip. Local-only for replay in the thread; it
+/// is deliberately ignored when building model requests.
+final class VoiceRecordingPart extends MessagePart {
+  const VoiceRecordingPart({required this.uri, this.durationMs});
+
+  factory VoiceRecordingPart.fromPayload(String payload) {
+    final map = _decodeObjectPayload(payload);
+    final uri = map['uri'];
+    if (uri is! String || uri.isEmpty) {
+      throw const _MessagePartFormatException('missing_uri');
+    }
+    final duration = map['durationMs'];
+    if (duration != null && (duration is! int || duration < 0)) {
+      throw const _MessagePartFormatException('invalid_duration');
+    }
+    return VoiceRecordingPart(uri: uri, durationMs: duration as int?);
+  }
+
+  final String uri;
+  final int? durationMs;
+
+  @override
+  String get kind => 'voice_recording';
+
+  @override
+  String encodePayload() => jsonEncode({
+    'uri': uri,
+    if (durationMs != null) 'durationMs': durationMs,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VoiceRecordingPart &&
+          uri == other.uri &&
+          durationMs == other.durationMs;
+
+  @override
+  int get hashCode => Object.hash(uri, durationMs);
 }
 
 /// Forward-compatible carrier for kinds this build does not understand.

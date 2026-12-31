@@ -5,6 +5,7 @@ import '../../models/assistant.dart';
 import '../../models/memory_entry.dart';
 import '../../models/user_profile_field.dart';
 import '../chat/chat_service.dart';
+import '../chat/conversation_title_policy.dart';
 import '../subagent/delegation.dart';
 import 'memory_block_builder.dart';
 import 'memory_prompts.dart';
@@ -904,12 +905,12 @@ abstract final class MemoryTools {
       if (content.isEmpty) continue;
 
       final conv = chatService.getConversation(m.conversationId);
-      final summary = conv?.summary?.trim();
+      final summary = ConversationTitlePolicy.sanitize(conv?.summary);
       results.add({
         'conversationId': m.conversationId,
         if (role == 'user') 'messageId': m.messageId,
-        'title': m.conversationTitle,
-        if (summary != null && summary.isNotEmpty) 'summary': summary,
+        'title': ConversationTitlePolicy.sanitize(m.conversationTitle) ?? '',
+        if (summary != null) 'summary': summary,
         'role': role,
         'date': MemoryBlockBuilder.fmtDate(m.updatedAt),
         'snippet': _snippet(content, tokens),

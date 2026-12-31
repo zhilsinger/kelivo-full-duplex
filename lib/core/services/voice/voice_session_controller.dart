@@ -6,7 +6,9 @@ import 'package:flutter/foundation.dart';
 
 import 'full_duplex_audio_bridge.dart';
 import 'full_duplex_voice_engine.dart';
+import 'voice_call_command.dart';
 import 'voice_foreground_service.dart';
+import 'voice_visual_signal.dart';
 
 /// Call lifecycle state owned by [VoiceSessionController].
 ///
@@ -54,7 +56,7 @@ class VoiceActivityEvent {
     'starting': 'Starting call',
     'listening': 'Listening',
     'transcribing': 'Transcribing speech',
-    'thinking': 'Thinking',
+    'thinking': 'Working',
     'speaking': 'Speaking',
     'paused': 'Call paused',
     'interrupted': 'Interrupted by your voice',
@@ -129,7 +131,9 @@ class VoiceSessionController extends ChangeNotifier {
        _bridge = bridge,
        _service = foregroundService ?? NoopVoiceForegroundServiceHost(),
        _clock = clock ?? DateTime.now,
-       _timingInterval = timingInterval;
+       _timingInterval = timingInterval {
+    _engine.onVoiceCommand = _handleVoiceCommand;
+  }
 
   /// Minimum locally measured turns before a remaining-time range is shown.
   final int minTurnSamplesForEstimate;
@@ -156,6 +160,8 @@ class VoiceSessionController extends ChangeNotifier {
   Stream<VoiceTimingSnapshot> get timingStream => _timingController.stream;
 
   final List<VoiceActivityEvent> _activities = <VoiceActivityEvent>[];
+  final List<VoiceTranscriptEvent> _transcriptHistory =
+      <VoiceTranscriptEvent>[];
   final Map<String, Duration> _measured = <String, Duration>{};
   final List<Duration> _completedTurnSamples = <Duration>[];
 
@@ -169,6 +175,7 @@ class VoiceSessionController extends ChangeNotifier {
   String _finalTranscript = '';
   String? _error;
   int _lastEpoch = 0;
+  VoiceCallCommandMatch? _lastVoiceCommand;
 
   DateTime? _sessionStartedAt;
   DateTime? _stateEnteredAt;
@@ -184,12 +191,28 @@ class VoiceSessionController extends ChangeNotifier {
   bool get isSpeakerMuted => _speakerMuted;
   String get partialTranscript => _partialTranscript;
   String get finalTranscript => _finalTranscript;
+
+  /// Most recent explicit end-call voice command handled by this session.
+  VoiceCallCommandMatch? get lastVoiceCommand => _lastVoiceCommand;
   String? get error => _error;
   String get displayTranscript =>
       _partialTranscript.isNotEmpty ? _partialTranscript : _finalTranscript;
   List<VoiceActivityEvent> get activities => List.unmodifiable(_activities);
+
+  /// Finalized user utterances for this session, oldest first. Partial
+  /// transcripts stay on [partialTranscript] until the engine finalizes them.
+  List<VoiceTranscriptEvent> get transcriptHistory =>
+      List.unmodifiable(_transcriptHistory);
+
+  /// Native echo-cancellation status forwarded from the engine.
+  FullDuplexAecStatus? get aecStatus => _engine.aecStatus;
   VoiceTimingSnapshot? get timing => _timing;
   bool get serviceSupported => _service.isSupported;
+
+  /// Smoothed, throttled visual signal for the wave line and avatar dynamics
+  /// (mic/assistant levels, phase, deterministic thinking depth, and real
+  /// interruption pulses). Forwarded from the engine that owns it.
+  ValueListenable<VoiceVisualSignal> get visualSignal => _engine.visualSignal;
 
   /// Adaptive turn-taking diagnostics forwarded from the engine (feature flag
   /// state, active model, or deterministic-fallback reason).
@@ -214,7 +237,7 @@ class VoiceSessionController extends ChangeNotifier {
     VoiceCallState.starting => 'Starting…',
     VoiceCallState.listening => 'Listening',
     VoiceCallState.transcribing => 'Transcribing…',
-    VoiceCallState.thinking => 'Thinking…',
+    VoiceCallState.thinking => 'Working',
     VoiceCallState.speaking => 'Speaking',
     VoiceCallState.paused => 'Paused',
     VoiceCallState.error => 'Unavailable',
@@ -241,6 +264,7 @@ class VoiceSessionController extends ChangeNotifier {
     _measured.clear();
     _completedTurnSamples.clear();
     _activities.clear();
+    _transcriptHistory.clear();
     _partialTranscript = '';
     _finalTranscript = '';
     _paused = false;
@@ -251,6 +275,11 @@ class VoiceSessionController extends ChangeNotifier {
 
     _setState(VoiceCallState.starting);
     _recordActivity('starting');
+
+    // Ask for POST_NOTIFICATIONS where required (Android 13+) so the call
+    // notification is not silently blocked. Best effort and never awaited:
+    // the permission prompt must not delay or break call start.
+    unawaited(_requestNotificationPermission());
 
     // Start the foreground service first so microphone ownership stays inside
     // an active call notification from the beginning (Android 14+ requires the
@@ -289,6 +318,26 @@ class VoiceSessionController extends ChangeNotifier {
     _started = false;
   }
 
+  Future<void> _requestNotificationPermission() async {
+    try {
+      await _service.requestNotificationPermission();
+    } catch (_) {
+      // Permission prompts are best effort and must never break call start.
+    }
+  }
+
+  /// Handles an explicit end-call voice command: ends the voice session
+  /// through the normal hang-up teardown (engine, FGS, notification) while
+  /// leaving the active chat/tool loop alone. The engine already stopped any
+  /// assistant speech and never cancels the reply on the command path.
+  Future<void> _handleVoiceCommand(VoiceCallCommandMatch match) async {
+    if (_disposed) return;
+    _lastVoiceCommand = match;
+    notifyListeners();
+    if (!_started) return;
+    await hangUp();
+  }
+
   void _onEngineChanged() {
     if (_disposed || !_started) return;
     final engineState = _engine.state;
@@ -319,6 +368,10 @@ class VoiceSessionController extends ChangeNotifier {
         _finalTranscript = text;
         _partialTranscript = '';
         _emitTranscript(text, isFinal: true);
+        _transcriptHistory.add(
+          VoiceTranscriptEvent(text: text, isFinal: true, at: _clock()),
+        );
+        if (_transcriptHistory.length > 50) _transcriptHistory.removeAt(0);
       }
     }
     final epoch = _engine.speechEpoch;
@@ -392,6 +445,7 @@ class VoiceSessionController extends ChangeNotifier {
   /// app layers. Unknown keys are ignored; no detail/arguments are accepted.
   void reportToolActivity(String key) {
     if (!_allowlistedToolActivities.contains(key)) return;
+    _engine.visualSignal.noteToolActivity(key);
     _recordActivity(key);
   }
 
@@ -509,6 +563,7 @@ class VoiceSessionController extends ChangeNotifier {
   Future<void> togglePause() async {
     if (!_started) return;
     _paused = !_paused;
+    _engine.visualSignal.setPaused(_paused);
     try {
       await _bridge.setMicrophoneMuted(_paused || _muted);
     } catch (_) {}
@@ -541,6 +596,7 @@ class VoiceSessionController extends ChangeNotifier {
     _timingTimer = null;
     _serviceThrottle?.cancel();
     _serviceThrottle = null;
+    _engine.onVoiceCommand = null;
     _engine.removeListener(_onEngineChanged);
     _service.setActionHandler(null);
     unawaited(_stateController.close());

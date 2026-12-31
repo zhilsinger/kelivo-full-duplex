@@ -37,6 +37,7 @@ import '../../../core/providers/user_provider.dart';
 import '../../../core/providers/assistant_provider.dart';
 import '../../../core/models/assistant.dart';
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../utils/mcp_structured_image.dart';
 import '../../../utils/sandbox_path_resolver.dart';
 import '../../../utils/platform_utils.dart';
@@ -882,6 +883,19 @@ String exportContextNodeText(
       '${op.isCompression ? '${op.summary}\n' : ''}';
 }
 
+/// Resolves the title written into exported Markdown, text and image chats.
+///
+/// A relay notice stored by an older build is replaced with the localized
+/// default title instead of leaking into the exported document.
+@visibleForTesting
+String resolveExportChatTitle(
+  Conversation conversation,
+  AppLocalizations l10n,
+) => ConversationTitlePolicy.displayTitle(
+  conversation.title,
+  l10n.messageExportSheetDefaultTitle,
+);
+
 Future<void> exportChatMessagesMarkdown(
   BuildContext context, {
   required Conversation conversation,
@@ -909,9 +923,7 @@ Future<void> exportChatMessagesMarkdown(
       type: NotificationType.info,
     );
 
-    final title = (conversation.title.trim().isNotEmpty)
-        ? conversation.title
-        : l10n.messageExportSheetDefaultTitle;
+    final title = resolveExportChatTitle(conversation, l10n);
     final includeThinking = showThinkingAndToolCards && expandThinkingContent;
 
     final operations = await chat.loadContextOperations(conversation.id);
@@ -1040,9 +1052,7 @@ Future<void> exportChatMessagesTxt(
       type: NotificationType.info,
     );
 
-    final title = (conversation.title.trim().isNotEmpty)
-        ? conversation.title
-        : l10n.messageExportSheetDefaultTitle;
+    final title = resolveExportChatTitle(conversation, l10n);
     final includeThinking = showThinkingAndToolCards && expandThinkingContent;
 
     final operations = await chat.loadContextOperations(conversation.id);
@@ -1282,9 +1292,7 @@ Future<_ExportedImageResult?> _renderAndSaveChatImage(
     child: ExportCaptureScope(
       enabled: true,
       child: _ExportedChatImage(
-        conversationTitle: (conversation.title.trim().isNotEmpty)
-            ? conversation.title
-            : l10n.messageExportSheetDefaultTitle,
+        conversationTitle: resolveExportChatTitle(conversation, l10n),
         cs: cs,
         chatFontScale: settings.chatFontScale,
         codeFontSize: settings.codeFontSize,

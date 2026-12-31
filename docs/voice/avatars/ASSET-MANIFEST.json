@@ -1,0 +1,486 @@
+{
+  "handoff": "Kelivo-approved-handoff-20261229",
+  "approvedAt": "2026-12-29",
+  "license": "All nine GIF avatars and Kelivo references are original owner-approved project artwork supplied in the owner handoff. The tenth avatar (robot) is original Kelivo procedural artwork drawn in code (2026-12-30). All are project-proprietary; no third-party assets, licenses, or attribution requirements.",
+  "bundleRegistration": [
+    "assets/avatars/"
+  ],
+  "proceduralAvatars": [
+    {
+      "avatarId": "robot",
+      "displayName": "Robot",
+      "role": "original tenth selectable option (default remains kelivo)",
+      "bundled": false,
+      "assetPath": "",
+      "implementation": "lib/features/voice/avatars/voice_avatar_robot_painter.dart (paintVoiceAvatarRobot)",
+      "poseModel": "lib/features/voice/avatars/voice_avatar_robot.dart (resolveVoiceAvatarRobotPose)",
+      "dynamicsModel": "lib/features/voice/avatars/voice_avatar_dynamics.dart (VoiceAvatarDynamics)",
+      "nominalDimensions": [
+        320,
+        320
+      ],
+      "frameCount": 1,
+      "frameDurationMs": 1000,
+      "footprint": "square size x size (1:1), same matched slot as the nine GIF avatars",
+      "poseStates": [
+        "idle (absolutely still, static dim glow indicator)",
+        "talking/dancing (8 beat-selected moves, voice-driven LED mouth)",
+        "quick thinking (1 orbit ring, focused eyes, processing mouth)",
+        "deep thinking (2 orbit rings, scanning eyes, sparks)",
+        "extreme thinking (3 orbit rings, scan mouth, bright sparks)",
+        "interrupt acknowledgment (wide friendly eyes, perked antenna, open arms, smile, small hop)"
+      ],
+      "license": "Original Kelivo procedural robot artwork drawn in code (2026-12-30). No third-party character, asset, or license; project-proprietary."
+    }
+  ],
+  "avatars": [
+    {
+      "avatarId": "deepseek",
+      "handoffFile": "avatars/Kelivo DeepSeek whale matched size.gif",
+      "repoPath": "assets/avatars/deepseek_whale.gif",
+      "sha256": "2f6d41d02b222dafb9813d827f808e1358a7e2b118fc007701db42a6ea3457cf",
+      "sizeBytes": 1181543,
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 64,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        70
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 4480,
+      "authoredBackground": "white"
+    },
+    {
+      "avatarId": "earth",
+      "handoffFile": "avatars/Kelivo Earth distinct city lights.gif",
+      "repoPath": "assets/avatars/earth.gif",
+      "sha256": "c21b3655a3e87a657a55ecfb55e52c2bb0928c825ff281a7a8410e38bc70100f",
+      "sizeBytes": 16837901,
+      "dimensions": [
+        256,
+        256
+      ],
+      "frames": 640,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        200
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 128000,
+      "authoredBackground": "white"
+    },
+    {
+      "avatarId": "sun",
+      "handoffFile": "avatars/Kelivo Sun diffuse glow lower breaking flares.gif",
+      "repoPath": "assets/avatars/sun.gif",
+      "sha256": "ee33ea30800147a483d294030f6569b1a6cf1af47c7eec0246a00ecb7a7baef8",
+      "sizeBytes": 4439960,
+      "dimensions": [
+        360,
+        360
+      ],
+      "frames": 64,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        60
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 3840,
+      "authoredBackground": "white"
+    },
+    {
+      "avatarId": "coralBlossom",
+      "handoffFile": "avatars/Kelivo coral blossom matched size.gif",
+      "repoPath": "assets/avatars/coral_blossom.gif",
+      "sha256": "8b198ef08dbd3a644520037c640ffd9444a835ac49effeb545ee91675e0396af",
+      "sizeBytes": 2452609,
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 72,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        70
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 5040,
+      "authoredBackground": "white"
+    },
+    {
+      "avatarId": "kelivo",
+      "handoffFile": "avatars/Kelivo default iris matched size.gif",
+      "repoPath": "assets/avatars/kelivo_iris.gif",
+      "sha256": "da9f38298e57d8c1c619e7e21e3da842b39638452c9c81a15b55fc3855cb5394",
+      "sizeBytes": 4652494,
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 96,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        50
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 4800,
+      "authoredBackground": "white"
+    },
+    {
+      "avatarId": "lavaLamp",
+      "handoffFile": "avatars/Kelivo lava lamp adaptive slim frame.gif",
+      "repoPath": "assets/avatars/lava_lamp.gif",
+      "sha256": "ae945bf1bed39a060ac356a6ea5e0798788b83dfcbc523350a31b9829f99086c",
+      "sizeBytes": 3612375,
+      "dimensions": [
+        240,
+        360
+      ],
+      "frames": 180,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        200
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 36000,
+      "authoredBackground": "black"
+    },
+    {
+      "avatarId": "lavenderLotus",
+      "handoffFile": "avatars/Kelivo lavender lotus matched size.gif",
+      "repoPath": "assets/avatars/lavender_lotus.gif",
+      "sha256": "2175ea113db12f2d22121e3b804514fd27cff9603f972d88f69522d4d551ddd2",
+      "sizeBytes": 1677397,
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 60,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        90
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 5400,
+      "authoredBackground": "white"
+    },
+    {
+      "avatarId": "plasmaGlobe",
+      "handoffFile": "avatars/Kelivo plasma globe rim glow and core pulse.gif",
+      "repoPath": "assets/avatars/plasma_globe.gif",
+      "sha256": "ab727fab927e95f1ed6274e1a5304dd27a9aeb361f93ffff00096a8c682f92a9",
+      "sizeBytes": 4416621,
+      "dimensions": [
+        330,
+        330
+      ],
+      "frames": 80,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        80
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 6400,
+      "authoredBackground": "white"
+    },
+    {
+      "avatarId": "galaxy",
+      "handoffFile": "avatars/Kelivo tilted galaxy slow pulse.gif",
+      "repoPath": "assets/avatars/galaxy.gif",
+      "sha256": "79b7d511dce8a2d03dfb88481be706f74a453a689e047ed890af7a5130852129",
+      "sizeBytes": 4705497,
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 128,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        180
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 23040,
+      "authoredBackground": "white"
+    },
+    {
+      "avatarId": null,
+      "handoffFile": "mockups/Kelivo full-screen transcript and progress.png",
+      "repoPath": "docs/voice/avatars/reference/mockup_full_screen.png",
+      "sha256": "5931eea86a27133a476f342d0c326aea821c822d67fd03733e370385d1cb418a",
+      "sizeBytes": 1206997,
+      "dimensions": [
+        887,
+        1774
+      ],
+      "frames": 1
+    },
+    {
+      "avatarId": null,
+      "handoffFile": "mockups/Kelivo minimized call bar.png",
+      "repoPath": "docs/voice/avatars/reference/mockup_minimized_call_bar.png",
+      "sha256": "eadab4a3a11b15fbfded928133f9671050405769c52a6f03bc22647a93f715be",
+      "sizeBytes": 1034317,
+      "dimensions": [
+        841,
+        1870
+      ],
+      "frames": 1
+    },
+    {
+      "avatarId": null,
+      "handoffFile": "references/Kelivo combined breathing and orbit.gif",
+      "repoPath": "docs/voice/avatars/reference/kelivo_combined_iris_3speed.gif",
+      "sha256": "0cf5ede7b19b95b17a527bf48366070ace9411b16e95ca6aa2a457e1478e7009",
+      "sizeBytes": 5717640,
+      "dimensions": [
+        840,
+        320
+      ],
+      "frames": 96,
+      "format": "GIF89a animated",
+      "loop": "infinite (NETSCAPE2.0 loop count 0)",
+      "frameDelayMs": [
+        50
+      ],
+      "uniformFrameDelay": true,
+      "loopDurationMs": 4800,
+      "authoredBackground": "white"
+    },
+    {
+      "avatarId": null,
+      "handoffFile": "references/Kelivo original icon.png",
+      "repoPath": "docs/voice/avatars/reference/kelivo_original_icon.png",
+      "sha256": "04718829772f6610b846890c0bc7d0249b39308731e08a42cc36525343e409d6",
+      "sizeBytes": 344690,
+      "dimensions": [
+        1024,
+        1024
+      ],
+      "frames": 1
+    }
+  ],
+  "allHandoffAssetsInspected": [
+    {
+      "file": "avatars/Kelivo DeepSeek whale matched size.gif",
+      "size_bytes": 1181543,
+      "sha256": "2f6d41d02b222dafb9813d827f808e1358a7e2b118fc007701db42a6ea3457cf",
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 64
+    },
+    {
+      "file": "avatars/Kelivo Earth distinct city lights.gif",
+      "size_bytes": 16837901,
+      "sha256": "c21b3655a3e87a657a55ecfb55e52c2bb0928c825ff281a7a8410e38bc70100f",
+      "dimensions": [
+        256,
+        256
+      ],
+      "frames": 640
+    },
+    {
+      "file": "avatars/Kelivo Sun diffuse glow lower breaking flares.gif",
+      "size_bytes": 4439960,
+      "sha256": "ee33ea30800147a483d294030f6569b1a6cf1af47c7eec0246a00ecb7a7baef8",
+      "dimensions": [
+        360,
+        360
+      ],
+      "frames": 64
+    },
+    {
+      "file": "avatars/Kelivo coral blossom matched size.gif",
+      "size_bytes": 2452609,
+      "sha256": "8b198ef08dbd3a644520037c640ffd9444a835ac49effeb545ee91675e0396af",
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 72
+    },
+    {
+      "file": "avatars/Kelivo default iris matched size.gif",
+      "size_bytes": 4652494,
+      "sha256": "da9f38298e57d8c1c619e7e21e3da842b39638452c9c81a15b55fc3855cb5394",
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 96
+    },
+    {
+      "file": "avatars/Kelivo lava lamp adaptive slim frame.gif",
+      "size_bytes": 3612375,
+      "sha256": "ae945bf1bed39a060ac356a6ea5e0798788b83dfcbc523350a31b9829f99086c",
+      "dimensions": [
+        240,
+        360
+      ],
+      "frames": 180
+    },
+    {
+      "file": "avatars/Kelivo lavender lotus matched size.gif",
+      "size_bytes": 1677397,
+      "sha256": "2175ea113db12f2d22121e3b804514fd27cff9603f972d88f69522d4d551ddd2",
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 60
+    },
+    {
+      "file": "avatars/Kelivo plasma globe rim glow and core pulse.gif",
+      "size_bytes": 4416621,
+      "sha256": "ab727fab927e95f1ed6274e1a5304dd27a9aeb361f93ffff00096a8c682f92a9",
+      "dimensions": [
+        330,
+        330
+      ],
+      "frames": 80
+    },
+    {
+      "file": "avatars/Kelivo tilted galaxy slow pulse.gif",
+      "size_bytes": 4705497,
+      "sha256": "79b7d511dce8a2d03dfb88481be706f74a453a689e047ed890af7a5130852129",
+      "dimensions": [
+        320,
+        320
+      ],
+      "frames": 128
+    },
+    {
+      "file": "mockups/Kelivo full-screen transcript and progress.png",
+      "size_bytes": 1206997,
+      "sha256": "5931eea86a27133a476f342d0c326aea821c822d67fd03733e370385d1cb418a",
+      "dimensions": [
+        887,
+        1774
+      ],
+      "frames": 1
+    },
+    {
+      "file": "mockups/Kelivo minimized call bar.png",
+      "size_bytes": 1034317,
+      "sha256": "eadab4a3a11b15fbfded928133f9671050405769c52a6f03bc22647a93f715be",
+      "dimensions": [
+        841,
+        1870
+      ],
+      "frames": 1
+    },
+    {
+      "file": "references/11418(1).png",
+      "size_bytes": 1154456,
+      "sha256": "1da25d8f1e5526a55fc675f8dc9084c547beab4ce03b2c67791c7cbfc272effc",
+      "dimensions": [
+        920,
+        2048
+      ],
+      "frames": 1
+    },
+    {
+      "file": "references/11419(1).png",
+      "size_bytes": 438128,
+      "sha256": "95d896685cb78bd12e6a673cc8ddd37c0065e96a061d63ccfe772b2cfee2dcfc",
+      "dimensions": [
+        920,
+        2048
+      ],
+      "frames": 1
+    },
+    {
+      "file": "references/11420(1).png",
+      "size_bytes": 429491,
+      "sha256": "8bd1edba749afcb1ba17690e8e33d466741073e837cad8ae9fc7c7b3d7c40d10",
+      "dimensions": [
+        920,
+        2048
+      ],
+      "frames": 1
+    },
+    {
+      "file": "references/11422(1).png",
+      "size_bytes": 1832039,
+      "sha256": "8a36b85f428acae3a199783fe54fc4b1c9ac34ac63a0f8df3111d0c269f1ec58",
+      "dimensions": [
+        920,
+        2048
+      ],
+      "frames": 1
+    },
+    {
+      "file": "references/11446.png",
+      "size_bytes": 232301,
+      "sha256": "a51406331e41ab4cd2e6cf81673228702a2b41cfc78ec9edb8b1c4b1466d48bc",
+      "dimensions": [
+        920,
+        2048
+      ],
+      "frames": 1
+    },
+    {
+      "file": "references/11447.png",
+      "size_bytes": 132277,
+      "sha256": "7487e9dbb2d7c027db286dfe3591a524f7febf116445124b7ad72a57877a4d58",
+      "dimensions": [
+        920,
+        2048
+      ],
+      "frames": 1
+    },
+    {
+      "file": "references/11449.png",
+      "size_bytes": 315120,
+      "sha256": "f81dcf5ebbc075b627683402962e682ec8501304b9ccb0a0418e510c6bd7af72",
+      "dimensions": [
+        920,
+        2048
+      ],
+      "frames": 1
+    },
+    {
+      "file": "references/11452.jpg",
+      "size_bytes": 245102,
+      "sha256": "752a1fa3d613d1b3f4f30e854c8f1c0ba4c604c84ae4d60a83d59969034a299b",
+      "dimensions": [
+        920,
+        2048
+      ],
+      "frames": 1
+    },
+    {
+      "file": "references/Kelivo combined breathing and orbit.gif",
+      "size_bytes": 5717640,
+      "sha256": "0cf5ede7b19b95b17a527bf48366070ace9411b16e95ca6aa2a457e1478e7009",
+      "dimensions": [
+        840,
+        320
+      ],
+      "frames": 96
+    },
+    {
+      "file": "references/Kelivo original icon.png",
+      "size_bytes": 344690,
+      "sha256": "04718829772f6610b846890c0bc7d0249b39308731e08a42cc36525343e409d6",
+      "dimensions": [
+        1024,
+        1024
+      ],
+      "frames": 1
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import '../../../core/models/reasoning_request.dart';
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/services/api/chat_api_service.dart';
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../utils/utf16_safe_cut.dart';
 import '../../chat/utils/thinking_tag_parser.dart';
 
@@ -64,7 +65,9 @@ The suggestions array must contain 0 to 3 distinct, concise strings, each at mos
       if (suggestion.isEmpty ||
           suggestion.runes.length > maxChars ||
           suggestion.contains(RegExp(r'[\r\n]')) ||
-          suggestion.contains('```')) {
+          suggestion.contains('```') ||
+          // A relay notice is never a user-facing suggestion.
+          ConversationTitlePolicy.isProviderNotice(suggestion)) {
         continue;
       }
       final key = suggestion.replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
@@ -215,6 +218,9 @@ The suggestions array must contain 0 to 3 distinct, concise strings, each at mos
       skipImageParsing: true,
     );
     try {
+      if (ConversationTitlePolicy.isProviderNotice(result.text)) {
+        return const <String>[];
+      }
       return parseSuggestions(result.text);
     } on FormatException {
       return const <String>[];

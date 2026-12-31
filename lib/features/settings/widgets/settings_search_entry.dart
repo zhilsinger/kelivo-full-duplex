@@ -120,7 +120,7 @@ class _SettingsSearchListState extends State<SettingsSearchList> {
   @override
   Widget build(BuildContext context) => SafeArea(
     top: false,
-    bottom: false,
+    bottom: true,
     child: CustomScrollView(
       controller: _controller,
       physics: _SearchRevealPhysics(

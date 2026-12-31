@@ -21,6 +21,18 @@ typedef LocalAsrTranscriber =
     Future<String> Function(SherpaOnnxAsrOptions options, Uint8List pcm16);
 typedef LocalModelInstalledChecker = Future<bool> Function(String modelId);
 
+/// Transcript plus optional kept WAV of one finished ASR recording.
+class AsrFinishResult {
+  const AsrFinishResult({required this.transcript, this.wav, this.durationMs});
+
+  final String transcript;
+
+  /// WAV bytes when the caller asked to keep audio and a non-system recognizer
+  /// captured some; `null` otherwise.
+  final Uint8List? wav;
+  final int? durationMs;
+}
+
 /// Coordinates microphone capture with the selected system, local, or cloud
 /// recognizer. Settings own configuration; this provider owns one live session.
 ///
@@ -307,10 +319,19 @@ class AsrProvider extends ChangeNotifier {
     }
   }
 
-  Future<String> finish() async {
+  Future<String> finish() async => (await finishDetailed()).transcript;
+
+  /// Ends recognition and returns the transcript, optionally including the
+  /// recorded WAV so the caller can keep the user's voice input locally.
+  ///
+  /// [keepAudio] is ignored for system recognition, which never exposes raw
+  /// audio. The returned WAV is only produced when non-empty PCM was captured.
+  Future<AsrFinishResult> finishDetailed({bool keepAudio = false}) async {
     _ensureNotDisposed();
     final session = _session;
-    if (session == null || !isActive) return _transcript.trim();
+    if (session == null || !isActive) {
+      return AsrFinishResult(transcript: _transcript.trim());
+    }
     session.finishing = true;
     _state = AsrSessionState.transcribing;
     _soundLevel = 0;
@@ -318,38 +339,64 @@ class AsrProvider extends ChangeNotifier {
 
     try {
       final options = session.options;
+      Uint8List? wav;
+      int? durationMs;
       if (options is SystemAsrOptions) {
         await _systemService.stop();
         await _finishSystemSession(session);
       } else {
         await session.stopCapture();
-        if (!_isCurrent(session)) return '';
+        if (!_isCurrent(session)) {
+          return const AsrFinishResult(transcript: '');
+        }
         // Read after the stream closed so the last chunks' writes are included.
         await session.writeTail;
         final String? text;
         if (options is SherpaOnnxAsrOptions) {
-          text = (await _localTranscriber(
-            options,
-            session.pcm.takeBytes(),
-          )).trim();
+          final pcm = session.pcm.takeBytes();
+          text = (await _localTranscriber(options, pcm)).trim();
+          if (keepAudio && pcm.isNotEmpty) {
+            wav = pcm16MonoToWav(pcm, sampleRate: session.sampleRate);
+            durationMs = _pcmDurationMs(pcm.length, session.sampleRate);
+          }
         } else {
           final cloud = session.cloud;
           text = cloud == null ? null : (await cloud.finish()).trim();
+          if (keepAudio) {
+            final pcm = session.pcm.takeBytes();
+            if (pcm.isNotEmpty) {
+              wav = pcm16MonoToWav(pcm, sampleRate: session.sampleRate);
+              durationMs = _pcmDurationMs(pcm.length, session.sampleRate);
+            }
+          }
         }
-        if (!_isCurrent(session)) return '';
+        if (!_isCurrent(session)) {
+          return const AsrFinishResult(transcript: '');
+        }
         if (text != null) _transcript = text;
       }
-      if (!_isCurrent(session)) return '';
+      if (!_isCurrent(session)) {
+        return const AsrFinishResult(transcript: '');
+      }
       final transcript = _transcript.trim();
       await _windDown(session, cancelRemote: false, () {
         _state = AsrSessionState.idle;
         _activeService = null;
       });
-      return transcript;
+      return AsrFinishResult(
+        transcript: transcript,
+        wav: wav,
+        durationMs: durationMs,
+      );
     } catch (error) {
       await _failSession(session, error);
       rethrow;
     }
+  }
+
+  static int _pcmDurationMs(int pcm16Bytes, int sampleRate) {
+    if (sampleRate <= 0) return 0;
+    return (pcm16Bytes ~/ 2 * 1000 / sampleRate).round();
   }
 
   /// Ends capture and returns the recording as WAV without recognizing it.

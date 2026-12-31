@@ -19,6 +19,7 @@ import 'package:Kelivo/core/providers/user_provider.dart';
 import 'package:Kelivo/core/providers/workspace_provider.dart';
 import 'package:Kelivo/core/providers/world_book_provider.dart';
 import 'package:Kelivo/core/services/chat/chat_service.dart';
+import 'package:Kelivo/core/services/chat/response_language.dart';
 import 'package:Kelivo/core/services/logging/context_log_models.dart';
 import 'package:Kelivo/core/services/mcp/mcp_tool_service.dart';
 import 'package:Kelivo/core/services/search/search_tool_service.dart';
@@ -355,15 +356,18 @@ void main() {
           '(~${(saved / charsPerToken).round()} tokens at $charsPerToken chars/token, estimated). '
           'All off: ${persona.length} + 0 characters in both versions.',
         );
+        final policy = ResponseLanguagePolicy.instruction(
+          defaultLanguage: 'zh',
+        );
         final disabled = await assemble(plain, ['Hi.']);
-        expect(systemText(disabled), persona);
+        expect(systemText(disabled), '$persona\n\n$policy');
         expect(disabled.toolDefs, isEmpty);
         final search = await assemble(plain.copyWith(searchEnabled: true), [
           'Look it up.',
         ]);
         expect(
           systemText(search),
-          '$persona\n\n${SearchToolService.getSystemPrompt()}',
+          '$persona\n\n$policy\n\n${SearchToolService.getSystemPrompt()}',
         );
         expect(
           descriptions(search.toolDefs)['search_web'],
@@ -487,9 +491,10 @@ void main() {
         final justAfter = await assemble(plain.copyWith(systemPrompt: ''), [
           'lighthouse',
         ]);
-        expect(systemText(justAfter), 'AFTER');
+        final policy = ResponseLanguagePolicy.instruction();
+        expect(systemText(justAfter), '$policy\nAFTER');
         final noWorkspace = await assemble(plain, ['preface lighthouse']);
-        expect(systemText(noWorkspace), 'BEFORE\n$persona\nAFTER');
+        expect(systemText(noWorkspace), 'BEFORE\n$persona\n\n$policy\nAFTER');
       });
     },
   );

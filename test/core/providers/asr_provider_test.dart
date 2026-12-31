@@ -709,6 +709,105 @@ void main() {
       expect(provider.state, AsrSessionState.listening);
     },
   );
+
+  test('finishDetailed keeps the captured WAV for local recognition', () async {
+    final capture = _FakeAudioCapture();
+    final provider = AsrProvider(
+      audioCaptureFactory: () => capture,
+      localModelInstalledChecker: (_) async => true,
+      localTranscriber: (_, _) async => ' 你好 ',
+    );
+    addTearDown(provider.dispose);
+    final options = SherpaOnnxAsrOptions(modelId: 'local-model');
+    await provider.refreshAvailability(options);
+    await provider.start(options);
+    final first = _pcm16(4000);
+    final second = _pcm16(2000);
+    capture.add(first);
+    capture.add(second);
+    await Future<void>.delayed(Duration.zero);
+
+    final result = await provider.finishDetailed(keepAudio: true);
+
+    expect(result.transcript, '你好');
+    expect(
+      result.wav,
+      pcm16MonoToWav(
+        Uint8List.fromList([...first, ...second]),
+        sampleRate: 16000,
+      ),
+    );
+    expect(
+      result.durationMs,
+      ((first.length + second.length) ~/ 2 * 1000) ~/ 16000,
+    );
+    expect(provider.state, AsrSessionState.idle);
+    expect(provider.activeService, isNull);
+  });
+
+  test('finishDetailed keeps cloud PCM after recognition finishes', () async {
+    final capture = _FakeAudioCapture();
+    final session = _FakeCloudSession(finalTranscript: 'cloud words');
+    final provider = AsrProvider(
+      audioCaptureFactory: () => capture,
+      cloudSessionStarter: (_) async => session,
+    );
+    addTearDown(provider.dispose);
+    await provider.start(OpenAiRealtimeAsrOptions(apiKey: 'test-key'));
+    final pcm = _pcm16(6000);
+    capture.add(pcm);
+    await Future<void>.delayed(Duration.zero);
+
+    final result = await provider.finishDetailed(keepAudio: true);
+
+    expect(result.transcript, 'cloud words');
+    expect(result.wav, pcm16MonoToWav(pcm, sampleRate: 24000));
+    expect(result.durationMs, (pcm.length ~/ 2 * 1000 / 24000).round());
+    expect(provider.state, AsrSessionState.idle);
+  });
+
+  test(
+    'finishDetailed without keepAudio returns only the transcript',
+    () async {
+      final capture = _FakeAudioCapture();
+      final provider = AsrProvider(
+        audioCaptureFactory: () => capture,
+        localModelInstalledChecker: (_) async => true,
+        localTranscriber: (_, _) async => 'plain',
+      );
+      addTearDown(provider.dispose);
+      final options = SherpaOnnxAsrOptions(modelId: 'local-model');
+      await provider.refreshAvailability(options);
+      await provider.start(options);
+      capture.add(_pcm16(4000));
+      await Future<void>.delayed(Duration.zero);
+
+      final result = await provider.finishDetailed();
+
+      expect(result.transcript, 'plain');
+      expect(result.wav, isNull);
+      expect(result.durationMs, isNull);
+    },
+  );
+
+  test('system recognition never returns kept audio', () async {
+    final backend = _FakeSystemAsrBackend()..initialization.complete(true);
+    final provider = AsrProvider(
+      systemService: SystemAsrService(backend: backend),
+    );
+    addTearDown(provider.dispose);
+    await provider.start(SystemAsrOptions());
+    backend.emitTranscript('system words', true);
+    final finish = provider.finishDetailed(keepAudio: true);
+    backend.emitStatus('done');
+
+    final result = await finish;
+
+    expect(result.transcript, 'system words');
+    expect(result.wav, isNull);
+    expect(result.durationMs, isNull);
+    expect(provider.state, AsrSessionState.idle);
+  });
 }
 
 Future<void> _waitUntil(bool Function() predicate) async {

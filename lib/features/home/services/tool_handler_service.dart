@@ -29,6 +29,7 @@ import '../../../core/services/media/chat_image_generation_service.dart';
 import '../../../core/services/media/media_generation_runner.dart';
 import '../../../core/services/media/media_models.dart';
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../core/services/browser/browser_tools_service.dart';
 import '../../../core/services/mcp/mcp_tool_service.dart';
 import '../../../core/services/memory/memory_pipeline.dart';
@@ -1211,7 +1212,9 @@ class ToolHandlerService {
       traceRecorder: temporary ? null : pipeline?.traceRecorder,
       conversationTitle: conversationId == null
           ? null
-          : chatService?.getConversation(conversationId)?.title,
+          : ConversationTitlePolicy.sanitize(
+              chatService?.getConversation(conversationId)?.title,
+            ),
     );
   }
 

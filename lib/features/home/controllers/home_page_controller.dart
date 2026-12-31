@@ -5,26 +5,34 @@ import '../../chat/widgets/context_compression_status.dart';
 import '../../../core/models/compression_config.dart';
 import '../../chat/controllers/quote_editing_controller.dart';
 import '../../side_panel/desktop_side_panel_controller.dart';
+
 import 'package:Kelivo/features/intelligent_ui/host/ui_search_navigation.dart';
+
 import '../../intelligent_ui/host/ui_copy_actions.dart';
 import '../../intelligent_ui/host/ui_draft_staging.dart';
 import '../../intelligent_ui/host/ui_draft_request.dart';
 import '../../intelligent_ui/widgets/genui_draft_dialog.dart';
 import '../../intelligent_ui/host/ui_context_submission.dart';
+
 import 'package:Kelivo/shared/text_input/message_editing_controller.dart';
+
 import '../../../core/database/composer_draft_store.dart';
 import '../../../core/models/composer_draft.dart';
 import '../../../core/services/app_exit_flush.dart';
 import '../../scheduled_tasks/scheduled_task_preparation_binding.dart';
 import '../../../core/services/scheduled_tasks_service.dart';
 import '../../scheduled_tasks/scheduled_task_runner.dart';
+
 import 'dart:async';
+
 import '../../../desktop/chat_history_dialog.dart';
+
 import 'package:flutter/foundation.dart' show listEquals, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
+
 import '../../../core/models/chat_input_data.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/models/message_part.dart';
@@ -43,6 +51,8 @@ import '../../../core/providers/quick_phrase_provider.dart';
 import '../../../core/providers/instruction_injection_provider.dart';
 import '../../../core/providers/memory_provider.dart';
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/chat/response_language.dart';
+import '../../../core/services/voice/full_duplex_call_state.dart';
 import '../../../core/utils/scheduler_idle.dart';
 import '../../../core/services/tts/tts_text_selection.dart';
 import '../../../core/services/haptics.dart';
@@ -2953,10 +2963,17 @@ class HomePageController extends ChangeNotifier {
       conversation.assistantId,
     );
     final omittedText = AppLocalizations.of(_context)!.genuiChipOmitted;
-    final parts = await MessageGenerationService.buildPersistedUserMessageParts(
-      input,
-      assistant: assistant,
-    );
+    final builtParts =
+        await MessageGenerationService.buildPersistedUserMessageParts(
+          input,
+          assistant: assistant,
+        );
+    // Editing the text keeps the original user's saved voice recordings.
+    final parts = <MessagePart>[
+      ...builtParts.where((part) => part is! VoiceRecordingPart),
+      ...original.parts.whereType<VoiceRecordingPart>(),
+      ...builtParts.whereType<VoiceRecordingPart>(),
+    ];
 
     await _chatService.clearConversationSuggestions(conversation.id);
     if (currentConversation?.id == conversation.id) {
@@ -3096,6 +3113,10 @@ class HomePageController extends ChangeNotifier {
     required bool autoPlay,
     bool regenerate = false,
   }) async {
+    // A live full-duplex call owns the microphone and its AEC audio session;
+    // chat read-aloud/auto-read would play through the media stream outside
+    // that session and be heard as echo. The call's own TTS handles replies.
+    if (fullDuplexCallActive.value) return;
     final epoch = ++_speechProjectionEpoch;
     final tts = _context.read<TtsProvider>();
     if (!autoPlay && !regenerate && tts.playbackState.isActive) {
@@ -3147,6 +3168,31 @@ class HomePageController extends ChangeNotifier {
       regenerate: regenerate,
       waitForCompletion: !autoPlay,
       plainText: true,
+      expectedLanguage: _responseLanguageForSpeech(message),
+    );
+  }
+
+  String _responseLanguageForSpeech(ChatMessage message) {
+    final settings = _context.read<SettingsProvider>();
+    // Only look inside the message's own conversation: a background reply
+    // must not borrow the language of whichever chat is on screen.
+    final list = messages
+        .where((item) => item.conversationId == message.conversationId)
+        .toList();
+    final index = list.indexWhere((item) => item.id == message.id);
+    String? userText;
+    if (index >= 0) {
+      for (var i = index - 1; i >= 0; i--) {
+        final candidate = list[i];
+        if (candidate.role == 'user' && candidate.content.trim().isNotEmpty) {
+          userText = candidate.content;
+          break;
+        }
+      }
+    }
+    return ResponseLanguagePolicy.resolveTargetLanguage(
+      latestUserText: userText,
+      appLocaleTag: settings.responseLanguageDefault,
     );
   }
 

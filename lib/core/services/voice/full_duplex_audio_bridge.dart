@@ -50,13 +50,25 @@ abstract interface class FullDuplexAudioBridge {
   Future<void> dispose();
 }
 
+/// Optional capability for bridges that also report the assistant playback
+/// energy actually written to the native AudioTrack.
+///
+/// Kept separate from [FullDuplexAudioBridge] so existing test fakes and
+/// non-native bridges keep compiling; the engine subscribes when the bridge
+/// implements this interface and falls back to PCM-chunk RMS otherwise.
+abstract interface class FullDuplexPlaybackLevelSource {
+  /// Normalized `0..1` playback RMS for frames written to the output track.
+  Stream<double> get playbackLevels;
+}
+
 /// [FullDuplexAudioBridge] backed by the vendored
 /// `flutter_auto_echo_cancellation_websocket` plugin in local duplex mode.
 ///
 /// The plugin's public WebSocket agent API is not used here: local duplex mode
 /// reuses only its native [AudioEngine] (VOICE_COMMUNICATION AudioRecord +
 /// AcousticEchoCanceler + same-session AudioTrack) and bridges PCM to Dart.
-class PluginFullDuplexAudioBridge implements FullDuplexAudioBridge {
+class PluginFullDuplexAudioBridge
+    implements FullDuplexAudioBridge, FullDuplexPlaybackLevelSource {
   PluginFullDuplexAudioBridge({VoicePlugin? plugin})
     : _plugin = plugin ?? VoicePlugin() {
     _subscription = _plugin.eventStream.listen(_handleEvent);
@@ -68,6 +80,8 @@ class PluginFullDuplexAudioBridge implements FullDuplexAudioBridge {
   final StreamController<Uint8List> _captureController =
       StreamController<Uint8List>.broadcast();
   final StreamController<double> _levelController =
+      StreamController<double>.broadcast();
+  final StreamController<double> _playbackLevelController =
       StreamController<double>.broadcast();
   final StreamController<FullDuplexAecStatus> _statusController =
       StreamController<FullDuplexAecStatus>.broadcast();
@@ -82,6 +96,9 @@ class PluginFullDuplexAudioBridge implements FullDuplexAudioBridge {
 
   @override
   Stream<double> get inputLevels => _levelController.stream;
+
+  @override
+  Stream<double> get playbackLevels => _playbackLevelController.stream;
 
   @override
   Stream<FullDuplexAecStatus> get aecStatus => _statusController.stream;
@@ -99,8 +116,12 @@ class PluginFullDuplexAudioBridge implements FullDuplexAudioBridge {
     if (event is PcmCapturedEvent) {
       if (!_captureController.isClosed) _captureController.add(event.data);
     } else if (event is AudioLevelEvent) {
-      if (event.isInput && !_levelController.isClosed) {
-        _levelController.add(event.level);
+      // Native AudioEngine emits input RMS from captured frames (isInput) and
+      // output RMS from frames actually written to the playback AudioTrack.
+      if (event.isInput) {
+        if (!_levelController.isClosed) _levelController.add(event.level);
+      } else if (!_playbackLevelController.isClosed) {
+        _playbackLevelController.add(event.level);
       }
     } else if (event is AECStatusEvent) {
       final status = FullDuplexAecStatus(
@@ -174,6 +195,7 @@ class PluginFullDuplexAudioBridge implements FullDuplexAudioBridge {
     _plugin.dispose();
     await _captureController.close();
     await _levelController.close();
+    await _playbackLevelController.close();
     await _statusController.close();
   }
 }

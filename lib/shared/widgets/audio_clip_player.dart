@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/services/voice/full_duplex_call_state.dart';
 import '../../icons/lucide_adapter.dart';
 import '../../l10n/app_localizations.dart';
 import 'ios_tactile.dart';
@@ -75,6 +76,13 @@ class AudioClipPlayback {
     _current = request;
     status.value = AudioClipStatus(owner: owner, path: path, playing: true);
     try {
+      if (fullDuplexCallActive.value) {
+        // Route clip playback through the call's VOICE_COMMUNICATION path so
+        // Android's active acoustic echo canceller can cancel it, instead of
+        // playing media on the speaker outside the AEC session.
+        await request.player.setAudioContext(_fullDuplexCallAudioContext);
+        if (!identical(_current, request)) return;
+      }
       await request.player.setSource(DeviceFileSource(path));
       if (!identical(_current, request)) return;
       request.loaded = true;
@@ -95,6 +103,13 @@ class AudioClipPlayback {
     // notify listeners once Flutter has unlocked the tree. A newer clip wins.
     await Future<void>.value();
     if (_current == null) status.value = null;
+  }
+
+  /// Stops whatever clip is playing (used when a full-duplex call barges in or
+  /// ends and should not keep media audio running underneath its mic).
+  Future<void> stopAll() async {
+    _stopCurrent();
+    await Future<void>.value();
   }
 
   void _stopCurrent({bool notify = true}) {
@@ -118,6 +133,16 @@ class AudioClipPlayback {
     if (identical(_current, request)) _stopCurrent();
   }
 }
+
+final AudioContext _fullDuplexCallAudioContext = AudioContext(
+  android: const AudioContextAndroid(
+    usageType: AndroidUsageType.voiceCommunication,
+    contentType: AndroidContentType.speech,
+    audioMode: AndroidAudioMode.inCommunication,
+    isSpeakerphoneOn: true,
+    audioFocus: AndroidAudioFocus.gainTransient,
+  ),
+);
 
 /// One play request and the native player that serves only it.
 final class _ClipRequest {

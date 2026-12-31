@@ -402,4 +402,66 @@ void main() {
       );
     });
   });
+
+  group('VoiceRecordingPart', () {
+    test('roundtrips uri and optional duration', () {
+      const withDuration = VoiceRecordingPart(
+        uri: 'kelivo-file:///upload/voice_recordings/voice_1.wav',
+        durationMs: 3200,
+      );
+      expect(
+        MessagePart.fromRow(withDuration.kind, withDuration.encodePayload()),
+        withDuration,
+      );
+      expect(jsonDecode(withDuration.encodePayload()), {
+        'uri': 'kelivo-file:///upload/voice_recordings/voice_1.wav',
+        'durationMs': 3200,
+      });
+
+      const withoutDuration = VoiceRecordingPart(uri: 'kelivo-file:///a.wav');
+      final decoded = MessagePart.fromRow(
+        withoutDuration.kind,
+        withoutDuration.encodePayload(),
+      );
+      expect(decoded, withoutDuration);
+      expect((decoded as VoiceRecordingPart).durationMs, isNull);
+      expect(
+        jsonDecode(withoutDuration.encodePayload()).containsKey('durationMs'),
+        isFalse,
+      );
+      expect(
+        const VoiceRecordingPart(uri: 'a', durationMs: 1) ==
+            const VoiceRecordingPart(uri: 'a', durationMs: 1),
+        isTrue,
+      );
+      expect(
+        const VoiceRecordingPart(uri: 'a', durationMs: 1).hashCode,
+        const VoiceRecordingPart(uri: 'a', durationMs: 1).hashCode,
+      );
+      expect(
+        const VoiceRecordingPart(uri: 'a', durationMs: 1) ==
+            const VoiceRecordingPart(uri: 'a', durationMs: 2),
+        isFalse,
+      );
+    });
+
+    test('malformed payloads stay recoverable format errors', () {
+      for (final (payload, category) in [
+        ('{}', 'missing_uri'),
+        ('{"uri":""}', 'missing_uri'),
+        ('{"uri":7}', 'missing_uri'),
+        ('{"uri":"a.wav","durationMs":-1}', 'invalid_duration'),
+        ('{"uri":"a.wav","durationMs":"5"}', 'invalid_duration'),
+        ('not json', 'invalid_json'),
+        ('[]', 'not_object'),
+      ]) {
+        try {
+          MessagePart.fromRow('voice_recording', payload);
+          fail('Expected $payload to fail');
+        } on FormatException catch (error) {
+          expect(messagePartParseErrorCategory(error), category);
+        }
+      }
+    });
+  });
 }

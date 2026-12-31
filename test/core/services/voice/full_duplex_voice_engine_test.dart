@@ -261,7 +261,7 @@ void main() {
         isReplyActive: () => replyActive,
         config: const FullDuplexVoiceConfig(
           tickInterval: Duration(milliseconds: 10),
-          endpointSilence: Duration(milliseconds: 40),
+          endpointSilence: Duration(milliseconds: 120),
           bargeInFrames: 2,
           bargeInThreshold: 0.5,
           replyStartTimeout: Duration(milliseconds: 50),
@@ -271,7 +271,7 @@ void main() {
       await engine.start();
       bridge.levelController.add(0.4);
       await Future<void>.delayed(const Duration(milliseconds: 20));
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await Future<void>.delayed(const Duration(milliseconds: 220));
       // Reply is streaming and the first sentence is being spoken.
       await speechStarted.future.timeout(const Duration(seconds: 2));
       expect(engine.state, FullDuplexVoiceState.speaking);
@@ -279,15 +279,19 @@ void main() {
       // User talks over the assistant: two sustained loud frames trigger barge-in.
       bridge.levelController.add(0.8);
       bridge.levelController.add(0.8);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
 
       expect(stopSpeechCalls, 1);
       expect(bridge.clearPlaybackCalls, 1);
-      expect(cancelReplyCalls, 1);
+      // Barge-in stops TTS immediately but defers cancelling the reply until
+      // the interrupting utterance is accepted as a real user turn.
+      expect(cancelReplyCalls, 0);
       expect(spoken, <String>['A long assistant answer.']);
 
-      // The interrupting utterance is recognised and sent as the next turn.
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      // The interrupting utterance is recognised and sent as the next turn,
+      // and only then is the interrupted reply cancelled.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(cancelReplyCalls, 1);
       expect(sent, <String>['interrupt me', 'interrupt me']);
       expect(engine.state, FullDuplexVoiceState.listening);
 
@@ -536,6 +540,7 @@ void main() {
 
       await controller.start();
       expect(service.startCalls, 1);
+      expect(service.permissionRequestCalls, 1);
       expect(controller.state, VoiceCallState.listening);
       expect(states, contains(VoiceCallState.listening));
       expect(activities, containsAll(<String>['starting', 'listening']));
@@ -576,11 +581,543 @@ void main() {
       await bridge.dispose();
     },
   );
+  test(
+    'a failing notification permission request never blocks call start',
+    () async {
+      final bridge = FakeFullDuplexAudioBridge();
+      final options = SherpaOnnxAsrOptions(
+        modelId: 'test-model',
+        sampleRate: 16000,
+      );
+      final asr = AsrProvider(
+        localModelInstalledChecker: (_) async => true,
+        localTranscriber: (opts, pcm16) async => 'hello there',
+      );
+      final engine = FullDuplexVoiceEngine(
+        bridge: bridge,
+        asr: asr,
+        selectedAsr: () => options,
+        ttsAvailable: () => true,
+        speak: (_) async {},
+        stopSpeech: () async {},
+        sendUtterance: (_) async => true,
+        cancelReply: () async {},
+        readReplyText: () => '',
+        isReplyActive: () => false,
+        config: const FullDuplexVoiceConfig(
+          tickInterval: Duration(milliseconds: 10),
+          endpointSilence: Duration(milliseconds: 40),
+        ),
+      );
+      final service = _FakeVoiceForegroundServiceHost()
+        ..throwOnPermissionRequest = true;
+      final controller = VoiceSessionController(
+        engine: engine,
+        bridge: bridge,
+        foregroundService: service,
+        timingInterval: const Duration(milliseconds: 10),
+      );
+
+      await controller.start();
+      expect(service.permissionRequestCalls, 1);
+      expect(service.startCalls, 1);
+      expect(controller.state, VoiceCallState.listening);
+
+      await controller.stop();
+      controller.dispose();
+      engine.dispose();
+      await bridge.dispose();
+    },
+  );
+
+  const seanAiNotice =
+      '你的 Sean AI 免费体验次数用完啦～刚才的对话已保留\n\n'
+      '• 立刻续聊（每天仅 ¥2.27 起 · 月卡立减 ¥30）：\n'
+      'Kelivo 接着聊: https://go.toter.me/buy?from=kelivo';
+
+  test('Chinese provider notice on an English turn is never spoken', () async {
+    final h = _VoiceTurnHarness(
+      utterance: 'hello there',
+      defaultLanguage: 'en',
+    );
+    await h.startAndSpeakUtterance();
+    expect(h.sent, ['hello there']);
+    await h.finish(seanAiNotice);
+    await _waitForVoice(() => h.engine.state == FullDuplexVoiceState.listening);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(h.spoken, isEmpty);
+    expect(h.stopSpeechCalls, greaterThanOrEqualTo(1));
+    await h.dispose();
+  });
+
+  test('Chinese reply on an English turn is not spoken', () async {
+    final h = _VoiceTurnHarness(
+      utterance: 'hello there',
+      defaultLanguage: 'en',
+    );
+    await h.startAndSpeakUtterance();
+    expect(h.sent, ['hello there']);
+    await h.finish('这是一个中文回答。');
+    await _waitForVoice(() => h.engine.state == FullDuplexVoiceState.listening);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(h.spoken, isEmpty);
+    await h.dispose();
+  });
+
+  test('Chinese reply to a Chinese utterance is spoken', () async {
+    final h = _VoiceTurnHarness(
+      utterance: '你好，今天过得怎么样？',
+      defaultLanguage: 'en',
+    );
+    await h.startAndSpeakUtterance();
+    expect(h.sent, ['你好，今天过得怎么样？']);
+    await h.finish('这是一个中文回答。');
+    await _waitForVoice(() => h.spoken.isNotEmpty);
+    expect(h.spoken, ['这是一个中文回答。']);
+    await _waitForVoice(() => h.engine.state == FullDuplexVoiceState.listening);
+    await h.dispose();
+  });
+
+  test(
+    'explicit Chinese request in an English turn is spoken in Chinese',
+    () async {
+      final h = _VoiceTurnHarness(
+        utterance: 'Please reply in Chinese.',
+        defaultLanguage: 'en',
+      );
+      await h.startAndSpeakUtterance();
+      await h.finish('这是中文回答。');
+      await _waitForVoice(() => h.spoken.isNotEmpty);
+      expect(h.spoken, ['这是中文回答。']);
+      await h.dispose();
+    },
+  );
+
+  test(
+    'provider fallback playback echo needs near-field speech to barge in',
+    () async {
+      final bridge = FakeFullDuplexAudioBridge();
+      final options = SherpaOnnxAsrOptions(
+        modelId: 'test-model',
+        sampleRate: 16000,
+      );
+      final asr = AsrProvider(
+        localModelInstalledChecker: (_) async => true,
+        localTranscriber: (_, _) async => 'hello there',
+      );
+      final speakStarted = Completer<void>();
+      final speakGate = Completer<void>();
+      var stopSpeechCalls = 0;
+      var replyActive = false;
+      var replyText = '';
+      final adapter = ProviderTtsAdapter(
+        speak: (text) async {
+          if (!speakStarted.isCompleted) speakStarted.complete();
+          await speakGate.future;
+        },
+        stop: () async {},
+      );
+      final engine = FullDuplexVoiceEngine(
+        bridge: bridge,
+        asr: asr,
+        selectedAsr: () => options,
+        ttsAvailable: () => true,
+        speak: (_) async {},
+        stopSpeech: () async {
+          stopSpeechCalls++;
+        },
+        sendUtterance: (text) async {
+          replyActive = true;
+          replyText = 'A long assistant answer.';
+          return true;
+        },
+        cancelReply: () async {},
+        readReplyText: () => replyText,
+        isReplyActive: () => replyActive,
+        ttsAdapter: adapter,
+        config: const FullDuplexVoiceConfig(
+          tickInterval: Duration(milliseconds: 10),
+          endpointSilence: Duration(milliseconds: 40),
+          bargeInFrames: 2,
+          bargeInThreshold: 0.3,
+          echoBargeInThreshold: 0.7,
+          echoBargeInFrames: 3,
+          externalPlaybackGuard: Duration(milliseconds: 80),
+          replyStartTimeout: Duration(milliseconds: 250),
+        ),
+      );
+
+      await engine.start();
+      bridge.levelController.add(0.4);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await speakStarted.future.timeout(const Duration(seconds: 2));
+      expect(engine.state, FullDuplexVoiceState.speaking);
+      expect(adapter.isExternalPlaybackActive, isTrue);
+
+      // Speaker echo above the normal barge-in threshold but below the
+      // non-AEC echo threshold must not interrupt the assistant.
+      for (var i = 0; i < 8; i++) {
+        bridge.levelController.add(0.5);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(stopSpeechCalls, 0);
+      expect(engine.state, FullDuplexVoiceState.speaking);
+
+      // Real loud near-field speech sustained for the echo frame count does.
+      for (var i = 0; i < 3; i++) {
+        bridge.levelController.add(0.8);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(stopSpeechCalls, 1);
+      expect(bridge.clearPlaybackCalls, 1);
+      speakGate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await engine.stop();
+      await bridge.dispose();
+    },
+  );
+
+  test(
+    'external clip playback during listening is not transcribed as a turn',
+    () async {
+      final bridge = FakeFullDuplexAudioBridge();
+      final options = SherpaOnnxAsrOptions(
+        modelId: 'test-model',
+        sampleRate: 16000,
+      );
+      var transcriptions = 0;
+      final asr = AsrProvider(
+        localModelInstalledChecker: (_) async => true,
+        localTranscriber: (_, _) async {
+          transcriptions++;
+          return 'real words';
+        },
+      );
+      var clipPlaying = false;
+      final sent = <String>[];
+      final engine = FullDuplexVoiceEngine(
+        bridge: bridge,
+        asr: asr,
+        selectedAsr: () => options,
+        ttsAvailable: () => true,
+        speak: (_) async {},
+        stopSpeech: () async {},
+        sendUtterance: (text) async {
+          sent.add(text);
+          return true;
+        },
+        cancelReply: () async {},
+        readReplyText: () => '',
+        isReplyActive: () => false,
+        externalPlaybackActive: () => clipPlaying,
+        config: const FullDuplexVoiceConfig(
+          tickInterval: Duration(milliseconds: 10),
+          endpointSilence: Duration(milliseconds: 40),
+          externalPlaybackGuard: Duration(milliseconds: 60),
+          replyStartTimeout: Duration(milliseconds: 250),
+        ),
+      );
+
+      await engine.start();
+      clipPlaying = true;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      // The clip's speaker audio reaches the microphone and capture stream;
+      // the engine must suspend listening instead of sending a fake turn.
+      bridge.levelController.add(0.5);
+      bridge.captureController.add(_pcmFrame(amplitude: 8000));
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+      expect(sent, isEmpty);
+      expect(transcriptions, 0);
+
+      clipPlaying = false;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      bridge.captureController.add(_pcmFrame(amplitude: 4000));
+      bridge.levelController.add(0.4);
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+      expect(sent, ['real words']);
+      expect(transcriptions, 1);
+      await engine.stop();
+      await bridge.dispose();
+    },
+  );
+
+  test(
+    'external clip echo cannot barge in; loud speech stops the clip and replies',
+    () async {
+      final bridge = FakeFullDuplexAudioBridge();
+      final options = SherpaOnnxAsrOptions(
+        modelId: 'test-model',
+        sampleRate: 16000,
+      );
+      final asr = AsrProvider(
+        localModelInstalledChecker: (_) async => true,
+        localTranscriber: (_, _) async => 'interrupt me',
+      );
+      final streamGate = Completer<void>();
+      var stopExternalCalls = 0;
+      var stopSpeechCalls = 0;
+      var replyActive = false;
+      var replyText = '';
+      final adapter = PcmStreamingTtsAdapter(
+        pcmSource: (text) async* {
+          yield Uint8List(320);
+          await streamGate.future;
+        },
+        stop: () async {},
+      );
+      var clipPlaying = false;
+      final engine = FullDuplexVoiceEngine(
+        bridge: bridge,
+        asr: asr,
+        selectedAsr: () => options,
+        ttsAvailable: () => true,
+        speak: (_) async {},
+        stopSpeech: () async {
+          stopSpeechCalls++;
+          clipPlaying = false;
+        },
+        sendUtterance: (text) async {
+          replyActive = true;
+          replyText = 'A long assistant answer.';
+          return true;
+        },
+        cancelReply: () async {},
+        readReplyText: () => replyText,
+        isReplyActive: () => replyActive,
+        externalPlaybackActive: () => clipPlaying,
+        stopExternalPlayback: () async {
+          stopExternalCalls++;
+          clipPlaying = false;
+        },
+        ttsAdapter: adapter,
+        config: const FullDuplexVoiceConfig(
+          tickInterval: Duration(milliseconds: 10),
+          endpointSilence: Duration(milliseconds: 40),
+          bargeInFrames: 2,
+          bargeInThreshold: 0.3,
+          echoBargeInThreshold: 0.7,
+          echoBargeInFrames: 3,
+          externalPlaybackGuard: Duration(milliseconds: 80),
+          replyStartTimeout: Duration(milliseconds: 250),
+        ),
+      );
+
+      await engine.start();
+      bridge.levelController.add(0.4);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await _waitForVoice(() => engine.state == FullDuplexVoiceState.speaking);
+      clipPlaying = true;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      for (var i = 0; i < 8; i++) {
+        bridge.levelController.add(0.5);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(stopSpeechCalls, 0);
+      expect(engine.state, FullDuplexVoiceState.speaking);
+
+      for (var i = 0; i < 3; i++) {
+        bridge.levelController.add(0.8);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(stopSpeechCalls, 1);
+      expect(stopExternalCalls, 1);
+      expect(bridge.clearPlaybackCalls, 1);
+      streamGate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await engine.stop();
+      await bridge.dispose();
+    },
+  );
+
+  test(
+    'rejected barge-in resumes the interrupted reply instead of cutting it off',
+    () async {
+      final bridge = FakeFullDuplexAudioBridge();
+      final options = SherpaOnnxAsrOptions(
+        modelId: 'test-model',
+        sampleRate: 16000,
+      );
+      var transcript = 'start call';
+      final asr = AsrProvider(
+        localModelInstalledChecker: (_) async => true,
+        localTranscriber: (_, _) async => transcript,
+      );
+      final speakStarted = Completer<void>();
+      final firstSpeakGate = Completer<void>();
+      final spoken = <String>[];
+      final sent = <String>[];
+      var stopSpeechCalls = 0;
+      var cancelReplyCalls = 0;
+      var replyActive = false;
+      var replyText = '';
+      final adapter = ProviderTtsAdapter(
+        speak: (text) async {
+          spoken.add(text);
+          if (spoken.length == 1) {
+            if (!speakStarted.isCompleted) speakStarted.complete();
+            await firstSpeakGate.future;
+          }
+        },
+        stop: () async {},
+      );
+      final engine = FullDuplexVoiceEngine(
+        bridge: bridge,
+        asr: asr,
+        selectedAsr: () => options,
+        ttsAvailable: () => true,
+        speak: (_) async {},
+        stopSpeech: () async {
+          stopSpeechCalls++;
+        },
+        sendUtterance: (text) async {
+          sent.add(text);
+          replyActive = true;
+          replyText = 'First sentence. Second sentence.';
+          return true;
+        },
+        cancelReply: () async {
+          cancelReplyCalls++;
+          replyActive = false;
+          replyText = '';
+        },
+        readReplyText: () => replyText,
+        isReplyActive: () => replyActive,
+        ttsAdapter: adapter,
+        config: const FullDuplexVoiceConfig(
+          tickInterval: Duration(milliseconds: 10),
+          endpointSilence: Duration(milliseconds: 120),
+          bargeInFrames: 2,
+          bargeInThreshold: 0.5,
+          echoBargeInThreshold: 0.5,
+          echoBargeInFrames: 2,
+          externalPlaybackGuard: Duration(milliseconds: 80),
+          replyStartTimeout: Duration(milliseconds: 250),
+        ),
+      );
+
+      await engine.start();
+      bridge.levelController.add(0.4);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      await speakStarted.future.timeout(const Duration(seconds: 2));
+      expect(engine.state, FullDuplexVoiceState.speaking);
+      expect(spoken, ['First sentence.']);
+
+      // A loud noise triggers barge-in, but the recognizer hears nothing that
+      // passes the speech gate (echo/noise rather than a real user turn).
+      transcript = '';
+      bridge.levelController.add(0.8);
+      bridge.levelController.add(0.8);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(stopSpeechCalls, 1);
+      expect(cancelReplyCalls, 0);
+      firstSpeakGate.complete();
+
+      await _waitForVoice(() => spoken.length >= 2);
+      expect(spoken, ['First sentence.', 'Second sentence.']);
+      expect(cancelReplyCalls, 0);
+      expect(sent, ['start call']);
+
+      replyActive = false;
+      await _waitForVoice(() => engine.state == FullDuplexVoiceState.listening);
+      await engine.stop();
+      await bridge.dispose();
+    },
+  );
+}
+
+Future<void> _waitForVoice(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!condition()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('condition not met within $timeout');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+class _VoiceTurnHarness {
+  _VoiceTurnHarness({required this.utterance, this.defaultLanguage}) {
+    asr = AsrProvider(
+      localModelInstalledChecker: (_) async => true,
+      localTranscriber: (opts, pcm16) async => utterance,
+    );
+    engine = FullDuplexVoiceEngine(
+      bridge: bridge,
+      asr: asr,
+      selectedAsr: () =>
+          SherpaOnnxAsrOptions(modelId: 'test-model', sampleRate: 16000),
+      ttsAvailable: () => true,
+      speak: (text) async {
+        spoken.add(text);
+      },
+      stopSpeech: () async {
+        stopSpeechCalls++;
+      },
+      sendUtterance: (text) async {
+        sent.add(text);
+        replyActive = true;
+        return true;
+      },
+      cancelReply: () async {
+        replyActive = false;
+      },
+      readReplyText: () => reply,
+      isReplyActive: () => replyActive,
+      defaultLanguage: defaultLanguage == null ? null : () => defaultLanguage!,
+      config: const FullDuplexVoiceConfig(
+        tickInterval: Duration(milliseconds: 10),
+        endpointSilence: Duration(milliseconds: 40),
+        bargeInFrames: 2,
+        replyStartTimeout: Duration(milliseconds: 250),
+      ),
+    );
+  }
+
+  final String utterance;
+  final String? defaultLanguage;
+  final bridge = FakeFullDuplexAudioBridge();
+  final spoken = <String>[];
+  final sent = <String>[];
+  int stopSpeechCalls = 0;
+  late final AsrProvider asr;
+  late final FullDuplexVoiceEngine engine;
+  String reply = '';
+  bool replyActive = false;
+
+  Future<void> startAndSpeakUtterance() async {
+    await engine.start();
+    bridge.captureController.add(_pcmFrame(amplitude: 4000));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    bridge.levelController.add(0.4);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+  }
+
+  Future<void> finish(String replyText) async {
+    reply = replyText;
+    replyActive = false;
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+  }
+
+  Future<void> dispose() async {
+    await engine.stop();
+    engine.dispose();
+    await bridge.dispose();
+  }
 }
 
 class _FakeVoiceForegroundServiceHost implements VoiceForegroundServiceHost {
   int startCalls = 0;
   int stopCalls = 0;
+  int permissionRequestCalls = 0;
+  bool throwOnPermissionRequest = false;
   Future<void> Function(String action)? _handler;
 
   @override
@@ -607,5 +1144,13 @@ class _FakeVoiceForegroundServiceHost implements VoiceForegroundServiceHost {
   @override
   Future<void> stop() async {
     stopCalls++;
+  }
+
+  @override
+  Future<void> requestNotificationPermission() async {
+    permissionRequestCalls++;
+    if (throwOnPermissionRequest) {
+      throw StateError('permission prompt unavailable');
+    }
   }
 }

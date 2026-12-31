@@ -7,11 +7,15 @@ import '../../intelligent_ui/host/ui_user_context_parts.dart';
 import '../../intelligent_ui/models/ui_context_attachment.dart';
 import '../../../utils/utf16_safe_cut.dart';
 import '../../chat/utils/thinking_tag_parser.dart';
+
 import 'package:Kelivo/core/providers/external_mounts_provider.dart';
+
 import 'dart:convert';
+
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
+
 import '../../../core/database/chat_database_repository.dart';
 import '../../../core/models/assistant.dart';
 import '../../../core/models/chat_input_data.dart';
@@ -30,6 +34,8 @@ import '../../../core/services/chat/chat_service.dart';
 import '../../../core/services/chat/document_text_extractor.dart';
 import '../../../utils/mcp_structured_image.dart';
 import '../../../core/services/chat/prompt_transformer.dart';
+import '../../../core/services/chat/response_language.dart';
+import '../../../core/services/chat/conversation_title_policy.dart';
 import '../../../core/services/logging/context_log_models.dart';
 import '../../../core/services/memory/memory_block_builder.dart';
 import '../../../core/services/memory/memory_profile_history.dart';
@@ -292,8 +298,10 @@ class MessageBuilderService {
       assistant,
       modelId,
       conversation: promptConversation,
+      defaultResponseLanguage: settings.responseLanguageDefault,
     );
     if (conversation?.summary?.trim().isNotEmpty == true &&
+        !ConversationTitlePolicy.isProviderNotice(conversation?.summary) &&
         conversation!.truncateIndex < 0 &&
         chatService
             .contextOperationsFor(conversation.id)
@@ -422,6 +430,16 @@ class MessageBuilderService {
     bool alreadyDelivered(Object? batch) => deliveredReports.contains(batch);
     final thinkingRecovery = ClaudeThinkingRecovery();
     for (final m in source) {
+      // Quota/auth notices are local UI diagnostics, never assistant history.
+      // Skip them explicitly even if the message still carries reasoning or
+      // attachments from the interrupted turn.
+      if (m.role == 'assistant' &&
+          m.parts.any(
+            (part) =>
+                part is ProviderQuotaErrorPart || part is ProviderAuthErrorPart,
+          )) {
+        continue;
+      }
       if (isCarriedMessageId(m.id)) {
         final media = mediaRefsFromParts(m);
         final message = <String, dynamic>{
@@ -2154,35 +2172,54 @@ class MessageBuilderService {
     );
   }
 
-  /// Inject system prompt into apiMessages.
+  /// Inject the system prompt into apiMessages.
+  ///
+  /// Every chat request carries the response-language policy, even when the
+  /// assistant has no persona prompt (the default assistant has an empty
+  /// systemPrompt). Without it, DeepSeek and other providers can drift into
+  /// Chinese on an English turn, and any Chinese memory rules or history can
+  /// switch the whole conversation's language.
   void injectSystemPrompt(
     List<Map<String, dynamic>> apiMessages,
     Assistant? assistant,
     String modelId, {
     Conversation? conversation,
     DateTime? promptTime,
+    String defaultResponseLanguage = 'en',
   }) {
     final prompt = ConversationPromptSettings.fromExtras(
       conversation?.extras ?? const {},
     ).effectiveSystemPrompt(assistant);
-    if (assistant != null && prompt.trim().isNotEmpty) {
+    final policy = ResponseLanguagePolicy.instruction(
+      defaultLanguage: defaultResponseLanguage,
+    );
+    final trimmed = prompt.trim();
+    String body;
+    if (assistant != null && trimmed.isNotEmpty) {
+      var userNickname = '';
+      try {
+        userNickname = contextProvider.read<UserProvider>().name;
+      } catch (_) {}
       final vars = PromptTransformer.buildPlaceholders(
         context: contextProvider,
         assistant: assistant,
         modelId: modelId,
         modelName: modelId,
-        userNickname: contextProvider.read<UserProvider>().name,
+        userNickname: userNickname,
         now: promptTime,
       );
-      final sys = PromptTransformer.replacePlaceholders(prompt, vars);
-      final sysMessage = <String, dynamic>{'role': 'system', 'content': sys};
-      ContextSegmentTags.replaceWithSingle(
-        sysMessage,
-        source: ContextSource.systemPrompt,
-        length: sys.length,
-      );
-      apiMessages.insert(0, sysMessage);
+      final persona = PromptTransformer.replacePlaceholders(prompt, vars);
+      body = '$persona\n\n$policy';
+    } else {
+      body = policy;
     }
+    final sysMessage = <String, dynamic>{'role': 'system', 'content': body};
+    ContextSegmentTags.replaceWithSingle(
+      sysMessage,
+      source: ContextSource.systemPrompt,
+      length: body.length,
+    );
+    apiMessages.insert(0, sysMessage);
   }
 
   /// Inject §11 memory rules into the system message.
@@ -2244,13 +2281,18 @@ class MessageBuilderService {
     SettingsProvider? settings,
     String? currentConversationId,
   }) async {
+    final resolved =
+        assistant.enableMemory || assistant.allowPastConversationRecall
+        ? settings ?? contextProvider.read<SettingsProvider>()
+        : null;
     if (assistant.enableMemory) {
-      final resolved = settings ?? contextProvider.read<SettingsProvider>();
       final memory = await _legacyMemoryBlock(assistant.id);
+      final resolvedLang = resolved!;
       final buf = StringBuffer(memory);
-      final template = resolved.resolvedMemoryPromptLang == MemoryPromptLang.zh
-          ? resolved.legacyMemoryPromptZh
-          : resolved.legacyMemoryPromptEn;
+      final template =
+          resolvedLang.resolvedMemoryPromptLang == MemoryPromptLang.zh
+          ? resolvedLang.legacyMemoryPromptZh
+          : resolvedLang.legacyMemoryPromptEn;
       buf.writeln(
         template.replaceAll(MemoryPrompts.legacyCurrentTimePlaceholder, ''),
       );
@@ -2274,19 +2316,25 @@ class MessageBuilderService {
                 c.id != excludeId &&
                 c.id != parentId,
           )
-          .where((c) => c.title.trim().isNotEmpty)
+          .where((c) => ConversationTitlePolicy.sanitize(c.title) != null)
           .take(10)
           .toList();
       if (relevantChats.isNotEmpty) {
+        final lang = resolved!.resolvedMemoryPromptLang;
         final sb = StringBuffer();
         sb.writeln('<recent_chats>');
-        sb.writeln('这是用户最近的一些对话标题和摘要，你可以参考这些内容了解用户偏好和关注点');
+        sb.writeln(
+          lang == MemoryPromptLang.zh
+              ? '这是用户最近的一些对话标题和摘要，你可以参考这些内容了解用户偏好和关注点'
+              : 'Titles and summaries of the user\'s recent conversations; use '
+                    'them only to understand the user\'s preferences and focus.',
+        );
         for (final c in relevantChats) {
           sb.writeln('<conversation>');
           // Format: timestamp: title || summary
           final timestamp = c.updatedAt.toIso8601String().substring(0, 10);
-          final title = c.title.trim();
-          final summary = (c.summary ?? '').trim();
+          final title = ConversationTitlePolicy.sanitize(c.title) ?? '';
+          final summary = ConversationTitlePolicy.sanitize(c.summary) ?? '';
           if (summary.isNotEmpty) {
             sb.writeln('  $timestamp: $title || $summary');
           } else {
@@ -2831,7 +2879,7 @@ class MessageBuilderService {
       for (final c in children) {
         final data = c.delegationReport;
         reports.add(
-          Delegation.result(c.title, {
+          Delegation.result(ConversationTitlePolicy.sanitize(c.title) ?? '', {
             ...data,
             // A saved nonterminal child with no live batch was interrupted.
             if (data['conclusion'] == null)

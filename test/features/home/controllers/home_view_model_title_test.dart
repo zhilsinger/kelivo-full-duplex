@@ -10,11 +10,13 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:provider/provider.dart';
 
 import '../../../support/business_test_harness.dart';
+import '../../../support/provider_notice_fixtures.dart';
 import 'package:Kelivo/core/database/chat_database_repository.dart';
 import 'package:Kelivo/core/providers/assistant_provider.dart';
 import 'package:Kelivo/core/providers/mcp_provider.dart';
 import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/services/chat/chat_service.dart';
+import 'package:Kelivo/core/services/chat/response_language.dart';
 import 'package:Kelivo/core/services/mcp/mcp_tool_service.dart';
 import 'package:Kelivo/features/home/controllers/home_page_controller.dart';
 import 'package:Kelivo/features/home/controllers/scroll_controller.dart';
@@ -52,6 +54,7 @@ void main() {
   late AssistantProvider assistantProvider;
   var generateTextRequestCount = 0;
   String? generateTextModel;
+  var generateTextContent = 'Dark mode chat';
   Completer<void>? titleRequested;
   Completer<void>? titleResponse;
   final titleErrors = <Object>[];
@@ -72,7 +75,7 @@ void main() {
       jsonEncode({
         'choices': [
           {
-            'message': {'content': 'Dark mode chat'},
+            'message': {'content': generateTextContent},
           },
         ],
       }),
@@ -95,6 +98,7 @@ void main() {
     titleRequested = null;
     titleResponse = null;
     generateTextModel = null;
+    generateTextContent = 'Dark mode chat';
     titleErrors.clear();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen(handleApiRequest);
@@ -228,6 +232,56 @@ void main() {
       expect(generateTextModel, 'test-model');
       expect(titleErrors, isEmpty);
       expect(chatService.getConversation(convo.id)!.title, 'Dark mode chat');
+    });
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'HTTP-200 Chinese quota notice never becomes the conversation title',
+    (tester) async {
+      final controller = await pumpHarness(tester);
+      await tester.runAsync(() async {
+        await settings.setTitleModel('SiliconFlow', 'test-model');
+        generateTextContent = seanAiQuotaNoticeMarkdown;
+        final convo = await chatService.createConversation(
+          title: 'New Chat',
+          assistantId: assistantProvider.currentAssistantId,
+        );
+        await seedTwoTurnConversation(convo.id);
+
+        await controller.debugViewModel.debugMaybeGenerateTitleFor(convo.id);
+
+        expect(generateTextRequestCount, 1);
+        expect(titleErrors, [isA<ProviderNoticeResponseException>()]);
+        expect(chatService.getConversation(convo.id)!.title, 'New Chat');
+        expect(
+          (await repository.getConversation(convo.id))!.title,
+          isNot(contains('免费体验次数')),
+        );
+        expect((await repository.getConversation(convo.id))!.title, 'New Chat');
+      });
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('truncated notice header is also rejected as a title', (
+    tester,
+  ) async {
+    final controller = await pumpHarness(tester);
+    await tester.runAsync(() async {
+      await settings.setTitleModel('SiliconFlow', 'test-model');
+      generateTextContent = seanAiQuotaNoticeHeader;
+      final convo = await chatService.createConversation(
+        title: 'New Chat',
+        assistantId: assistantProvider.currentAssistantId,
+      );
+      await seedTwoTurnConversation(convo.id);
+
+      await controller.debugViewModel.debugMaybeGenerateTitleFor(convo.id);
+
+      expect(generateTextRequestCount, 1);
+      expect(titleErrors, ['provider_notice']);
+      expect(chatService.getConversation(convo.id)!.title, 'New Chat');
     });
     expect(tester.takeException(), isNull);
   });

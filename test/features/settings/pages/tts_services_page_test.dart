@@ -775,6 +775,61 @@ void main() {
       );
     }
   });
+
+  testWidgets(
+    'mobile System TTS language row shows Auto and clears stored tag',
+    (tester) async {
+      tester.view.physicalSize = const Size(430, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final preferences = createBusinessTestPreferences();
+      await preferences.load();
+      final settings = SettingsProvider(preferences);
+      await settings.loaded;
+      final tts = TtsProvider(preferences: preferences);
+      addTearDown(tts.dispose);
+      await tester.runAsync(() async {
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (!tts.isAvailable &&
+            tts.error == null &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      });
+      expect(tts.error, isNull);
+      expect(tts.isAvailable, isTrue);
+
+      await _pumpVoiceServices(
+        tester,
+        settings: settings,
+        tts: tts,
+        desktop: false,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(_iconBeside('System TTS', Lucide.Settings2));
+      await tester.pumpAndSettle();
+      expect(find.text('System TTS Settings'), findsOneWidget);
+      expect(find.text('Auto'), findsOneWidget);
+
+      await tester.tap(find.text('Auto'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('en-US').last);
+      await tester.pumpAndSettle();
+      expect(tts.languageTag, 'en-US');
+      expect(find.text('en-US'), findsOneWidget);
+
+      await tester.tap(find.text('en-US'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Auto').last);
+      await tester.pumpAndSettle();
+      expect(tts.languageTag, isNull);
+      expect(preferences.getString('tts_language_v1'), '');
+      expect(find.text('Auto'), findsOneWidget);
+    },
+  );
 }
 
 Finder _iconBeside(String name, IconData icon) {

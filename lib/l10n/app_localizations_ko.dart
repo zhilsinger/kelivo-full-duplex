@@ -106,6 +106,9 @@ class AppLocalizationsKo extends AppLocalizations {
   String get settingsPageTts => 'TTS';
 
   @override
+  String get settingsPageVoiceServicesSubtitle => 'TTS, 음성 인식, 전이중 통화';
+
+  @override
   String get settingsPageMcp => 'MCP';
 
   @override
@@ -3341,6 +3344,9 @@ class AppLocalizationsKo extends AppLocalizations {
   String get chatInputBarHint => 'AI에게 메시지 보내기';
 
   @override
+  String get chatInputBarSendMessage => '메시지 보내기';
+
+  @override
   String get chatInputBarSelectModelTooltip => '모델 선택';
 
   @override
@@ -3381,6 +3387,22 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get chatInputBarVoiceSavingAudio => '오디오 저장 중…';
+
+  @override
+  String get voiceInputSettingsSectionTitle => 'Voice input';
+
+  @override
+  String get voiceRecordingSettingTitle => 'Save voice recordings';
+
+  @override
+  String get voiceRecordingSettingDescription =>
+      'Keep the audio of your transcribed voice input on this device, attached to the sent message, so you can replay it from the chat without asking the model again or spending tokens. Saved locally only; not available with system speech recognition.';
+
+  @override
+  String get voiceRecordingPlaybackLabel => 'Voice recording';
+
+  @override
+  String get voiceRecordingUnavailable => 'Voice recording unavailable';
 
   @override
   String get audioClipPlayTooltip => '오디오 재생';
@@ -7441,6 +7463,9 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get temporaryChatEmptyMessage => '임시 대화는 기록에 표시되지 않으며, 나가면 완전히 삭제됩니다.';
+
+  @override
+  String get newChatEmptyStateHint => '아래에 메시지를 입력하거나 빠른 문구를 선택하여 대화를 시작하세요.';
 
   @override
   String get temporaryChatToggleTooltip => '임시 대화 전환';
